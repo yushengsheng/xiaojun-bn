@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-11-30 端口测试平台边界
+- main 292de77 的 Windows CI 通过，macOS CI 46296417521 的四个端口子用例失败：macOS 允许此处指定地址与通配地址的复用，与 Linux 不同。安装器入口本来只支持 Linux，故将该原生 socket 语义用例从 POSIX 范围收紧为 Linux；不更改生产实现或共享桌面测试。
+- 发布流程 46296709429 的 Ubuntu 安装安全测试已通过，包含真实 TCP TIME_WAIT 的旧探测复现、新探测成功及四组活动监听器保护。发现 macOS 测试失败后主动取消发布流程，未发布资产，Release 已核验 404；完整卸载重装验收仍待下一轮成功结束。
+- 独立复核确认 Linux 安装器没有 macOS 桌面调用方，其他平台检查均保留；最终本地固定门禁 695 项（659 通过、36 平台跳过）、所有审计与应用/GUI/代理自检通过，输出 REGRESSION OK，185 份文件哈希一致。先等待此提交的 main CI 全绿，再恢复正式发布。
+
 ## 2026-11-30 重装端口探测与验收诊断
 - 发布流程 46294764662 已完成安全卸载及归档完整性检查，在立即重装时返回失败；旧验收仅报告子进程退出码，未保存 stderr，因此暂不能将本次失败的具体原因断言为已证实。Release 仍不存在（404）。
 - 审查发现旧端口预检只 bind，会将已退出服务的 TCP TIME_WAIT 判为占用；改用标准库 socket.create_server，保留 IPv4/IPv6 分离、不启用 SO_REUSEPORT，不停止占用者、不增加掩盖失败的重试。依据：https://docs.python.org/3.11/library/socket.html#socket.create_server 。

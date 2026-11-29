@@ -168,7 +168,7 @@ root=Path(args.source).parents[1]
                 install.preflight(args)
             dependencies.assert_not_called()
 
-    @unittest.skipUnless(os.name == 'posix', 'Linux bind semantics are validated on the Ubuntu release runner')
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux wildcard/listener bind semantics differ from macOS')
     def test_conflicting_ports_rejected_without_killing_listener(self):
         for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
             if family == socket.AF_INET6 and not socket.has_ipv6:
