@@ -40,8 +40,9 @@ class LinuxUninstallTests(unittest.TestCase):
             running = template.name in (deploy.WORKER, deploy.WEB, install.NGINX_UNIT) or template.suffix == '.timer'
             self.states[template.name] = dict(LoadState='loaded', ActiveState='active' if running else 'inactive',
                 SubState=('waiting' if template.suffix == '.timer' else 'running') if running else 'dead',
-                MainPID='0' if template.suffix == '.timer' or not running else '1234',
                 UnitFileState='enabled' if running else 'static', FragmentPath=str(self.units / template.name), DropInPaths='')
+            if template.suffix == '.service':
+                self.states[template.name]['MainPID'] = '1234' if running else '0'
         (self.config / 'server.env').write_text('XIAOJUN_PUBLIC_ORIGIN=https://panel.example.com:26483\n')
         (self.data / 'accounts-fixture').write_bytes(b'encrypted fixture')
         self.stack.enter_context(patch.object(deploy, 'installed_release', return_value=(old, 'v1.1.90', {})))
@@ -59,8 +60,9 @@ class LinuxUninstallTests(unittest.TestCase):
             for name in args[1:]:
                 running = action == 'start'
                 self.states[name].update(ActiveState='active' if running else 'inactive',
-                    SubState=('waiting' if name.endswith('.timer') else 'running') if running else 'dead',
-                    MainPID='1234' if running and not name.endswith('.timer') else '0')
+                    SubState=('waiting' if name.endswith('.timer') else 'running') if running else 'dead')
+                if name.endswith('.service'):
+                    self.states[name]['MainPID'] = '1234' if running else '0'
         if action in ('enable', 'disable'):
             self.states[args[1]]['UnitFileState'] = 'enabled' if action == 'enable' else 'disabled'
         return ''
@@ -69,6 +71,25 @@ class LinuxUninstallTests(unittest.TestCase):
         uninstall.uninstall(check=True)
         self.assertFalse(self.backups.exists())
         self.assertFalse(any(call.args[0] in ('stop', 'disable') for call in self.command.call_args_list))
+
+    def test_stopped_timer_has_no_service_pid_property(self):
+        timer = 'xiaojun-exchange-cert-renew.timer'
+        self.states[timer].update(ActiveState='inactive', SubState='dead', UnitFileState='disabled')
+        uninstall.require_stopped(timer)
+        uninstall.uninstall(check=True)
+        self.assertFalse(self.backups.exists())
+
+    def test_missing_service_pid_or_timer_state_refuses_before_stopping(self):
+        for name, field in ((deploy.WORKER, 'MainPID'), ('xiaojun-exchange-cert-renew.timer', 'SubState')):
+            with self.subTest(name=name):
+                value = self.states[name].pop(field)
+                try:
+                    with self.assertRaisesRegex(ValueError, '服务配置'):
+                        uninstall.uninstall()
+                    self.assertFalse(self.backups.exists())
+                    self.assertFalse(any(call.args[0] == 'stop' for call in self.command.call_args_list))
+                finally:
+                    self.states[name][field] = value
 
     def test_busy_or_unknown_state_does_not_stop_worker(self):
         self.idle.side_effect = ValueError('busy')

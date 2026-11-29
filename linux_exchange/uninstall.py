@@ -37,23 +37,27 @@ def plain_path(path):
 
 
 def service_state(name):
-    raw = deploy.systemctl('show', name, '--all', '--property=LoadState,ActiveState,SubState,MainPID,UnitFileState,FragmentPath,DropInPaths')
+    properties = 'LoadState,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths'
+    # MainPID belongs to service units; timers schedule services and have no PID.
+    if name.endswith('.service'):
+        properties += ',MainPID'
+    raw = deploy.systemctl('show', name, '--all', '--property=' + properties)
     result = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
-    expected = {'LoadState', 'ActiveState', 'SubState', 'MainPID', 'UnitFileState', 'FragmentPath', 'DropInPaths'}
+    expected = set(properties.split(','))
     if set(result) != expected or result['LoadState'] != 'loaded' or result['DropInPaths']:
         raise ValueError(f'无法可靠确认服务配置：{name}')
     if result['FragmentPath'] != str(install.UNITS / name):
         raise ValueError(f'服务来源异常：{name}')
     if result['UnitFileState'] not in {'enabled', 'disabled', 'static'}:
         raise ValueError(f'服务启用状态无法安全恢复：{name}')
-    if result['ActiveState'] not in {'active', 'inactive'} or not result['MainPID'].isdigit():
+    if result['ActiveState'] not in {'active', 'inactive'} or (name.endswith('.service') and not result['MainPID'].isdigit()):
         raise ValueError(f'服务状态不明或尚在切换：{name}')
     return result
 
 
 def require_stopped(name):
     state = service_state(name)
-    if state['ActiveState'] != 'inactive' or state['SubState'] != 'dead' or state['MainPID'] != '0':
+    if state['ActiveState'] != 'inactive' or state['SubState'] != 'dead' or (name.endswith('.service') and state['MainPID'] != '0'):
         raise ValueError(f'服务尚未完全退出，拒绝移动数据：{name}')
 
 
