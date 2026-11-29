@@ -104,7 +104,15 @@ def main():
         cookies = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))),
                                              urllib.request.HTTPCookieProcessor(cookies))
+        last_login = None
         def request(path, payload=None, headers=None):
+            nonlocal last_login
+            if path == '/api/login':
+                # Respect the installed nginx policy (3 requests/minute). Even
+                # rejected setup/password attempts consume its shared bucket.
+                if last_login is not None:
+                    time.sleep(max(0, 21 - (time.monotonic() - last_login)))
+                last_login = time.monotonic()
             body = None if payload is None else json.dumps(payload).encode()
             req = urllib.request.Request(origin+path, data=body, headers={'Content-Type':'application/json', **(headers or {})})
             with opener.open(req, timeout=15) as response:
