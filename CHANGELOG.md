@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-11-30 重装端口探测与验收诊断
+- 发布流程 46294764662 已完成安全卸载及归档完整性检查，在立即重装时返回失败；旧验收仅报告子进程退出码，未保存 stderr，因此暂不能将本次失败的具体原因断言为已证实。Release 仍不存在（404）。
+- 审查发现旧端口预检只 bind，会将已退出服务的 TCP TIME_WAIT 判为占用；改用标准库 socket.create_server，保留 IPv4/IPv6 分离、不启用 SO_REUSEPORT，不停止占用者、不增加掩盖失败的重试。依据：https://docs.python.org/3.11/library/socket.html#socket.create_server 。
+- 补充 Linux 原生真实 TCP 连接：先确认旧探测确实 EADDRINUSE，再确认新探测通过；活动监听器覆盖 IPv4/IPv6 及地址复用开关，必须拒绝且原监听器继续可连接。重装失败仅输出脱敏 stderr，初始化链接及密码不输出；最终以完整原生生命周期验收为准。
+- 独立复核后收紧占用端口错误断言，排除其他端口失败导致的假通过；新的最终复核无阻断。最终源码再次完整门禁退出 0，695 项测试（659 通过、36 平台跳过）、全部依赖审计、应用/GUI 及三个代理启动自检通过，输出 REGRESSION OK，185 份文件哈希一致。原生 TCP 和重装流程仍由发布 CI 验证。
+
 ## 2026-11-30 Linux 定时器卸载兼容修正
 - 发布流程 46293656880 已通过登录与密码保留检查，随后在卸载预检拒绝 cert-renew.timer；尚未停止服务或移动资料，Release 仍不存在（404）。原因是测试替身错误地给定时器提供 MainPID，实际 systemd 仅服务单元提供该属性。
 - 卸载器按单元类型查询及验证进程字段，定时器仍须有完整来源、启用状态及停止状态；服务缺失 MainPID、任一单元状态不明或自定义配置仍拒绝操作。依据为 systemd 官方 D-Bus 接口说明：https://freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html 。

@@ -1,6 +1,7 @@
 """Installation safety and release integrity without modifying host services."""
 import argparse
 from contextlib import ExitStack
+import errno
 import hashlib
 import json
 import os
@@ -169,15 +170,51 @@ root=Path(args.source).parents[1]
 
     @unittest.skipUnless(os.name == 'posix', 'Linux bind semantics are validated on the Ubuntu release runner')
     def test_conflicting_ports_rejected_without_killing_listener(self):
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0)); sock.listen()
-            port = sock.getsockname()[1]
-            other = 26483 if port != 26483 else 26484
-            with self.assertRaises(ValueError):
-                install.validate_ports(port, other, False)
-            self.assertEqual(sock.getsockname()[1], port)
+        for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+            if family == socket.AF_INET6 and not socket.has_ipv6:
+                continue
+            for reuse in (0, 1):
+                with self.subTest(family=family, reuse=reuse), socket.socket(family) as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, reuse)
+                    sock.bind((address, 0)); sock.listen(); sock.settimeout(2)
+                    port = sock.getsockname()[1]
+                    other = 26483 if port != 26483 else 26484
+                    with self.assertRaisesRegex(ValueError, rf'TCP {port} '):
+                        install.validate_ports(port, other, False)
+                    with socket.create_connection((address, port), timeout=2):
+                        accepted, _ = sock.accept()
+                        accepted.close()
         with self.assertRaises(ValueError):
             install.validate_ports(18880, 18880, False)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Exercise Linux TIME_WAIT with real TCP sockets')
+    def test_closed_server_time_wait_does_not_block_reinstall(self):
+        for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+            if family == socket.AF_INET6 and not socket.has_ipv6:
+                continue
+            with self.subTest(family=family):
+                with socket.create_server((address, 0), family=family) as listener:
+                    listener.settimeout(2)
+                    port = listener.getsockname()[1]
+                    with socket.create_connection((address, port), timeout=2) as client:
+                        accepted, _ = listener.accept()
+                        with accepted:
+                            accepted.settimeout(2)
+                            accepted.shutdown(socket.SHUT_WR)
+                            self.assertEqual(client.recv(1), b'')
+                            client.shutdown(socket.SHUT_WR)
+                            self.assertEqual(accepted.recv(1), b'')
+                # Reproduce the old bind-only probe against an actually closed
+                # server, then verify the new probe accepts the same endpoint.
+                with socket.socket(family) as plain:
+                    with self.assertRaises(OSError) as caught:
+                        plain.bind((address, port))
+                self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+                with socket.socket(family) as free:
+                    free.bind((address, 0))
+                    other = free.getsockname()[1]
+                self.assertNotEqual(port, other)
+                install.validate_ports(port, other, False)
 
     def test_manifest_tampering_and_traversal_rejected(self):
         root = self.fixture(); (root/'version.txt').write_text('v1.2.3')

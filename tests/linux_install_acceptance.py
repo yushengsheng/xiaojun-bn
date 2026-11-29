@@ -5,6 +5,7 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import secrets
 import shutil
 from datetime import datetime
@@ -250,7 +251,13 @@ def main():
         assert all((saved_data/name).read_bytes() == value for name,value in protected_data.items())
         # Reinstall is a genuinely fresh setup with a new selected port/password.
         reinstall = list(command); reinstall[reinstall.index('--port')+1] = '27483'
-        reinstalled = subprocess.run(reinstall, capture_output=True, text=True, check=True)
+        reinstalled = subprocess.run(reinstall, capture_output=True, text=True)
+        if reinstalled.returncode:
+            detail = reinstalled.stderr
+            for private in (password, new_password, initial_token, str(cert), str(key), str(root)):
+                detail = detail.replace(private, '<redacted>')
+            detail = re.sub(r'https?://\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b', '<address>', detail)
+            raise AssertionError(f'Reinstall failed ({reinstalled.returncode}): {detail[-2000:]}')
         origin = 'https://127.0.0.1:27483'; cookies.clear()
         new_token = setup_file.read_text().strip()
         assert new_token != initial_token and '/#setup='+new_token in reinstalled.stdout

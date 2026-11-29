@@ -109,10 +109,10 @@ def validate_ports(panel, backend, acme):
             if family == socket.AF_INET6 and not socket.has_ipv6:
                 continue
             try:
-                with socket.socket(family, socket.SOCK_STREAM) as sock:
-                    if family == socket.AF_INET6:
-                        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                    sock.bind((address, port))
+                # Match the server's POSIX TIME_WAIT reuse without sharing an
+                # active listener; create_server also keeps IPv6 separate.
+                with socket.create_server((address, port), family=family, backlog=1):
+                    pass
             except OSError as exc:
                 raise ValueError(f'TCP {port} 已被占用或无法监听；请保留现有服务并选用空闲端口') from exc
 
