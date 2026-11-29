@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-11-30 v1.1.91 正式交付
+- 已发布 [v1.1.91](https://github.com/yushengsheng/xiaojun-bn/releases/tag/v1.1.91) 并确认 Latest，发布提交为 1bc212728b64938977129241ac965fa935aa4b23。[Windows/macOS CI 46297397991](https://github.com/yushengsheng/xiaojun-bn/actions/runs/46297397991) 和唯一[正式发布流程 46297841598](https://github.com/yushengsheng/xiaojun-bn/actions/runs/46297841598) 全部成功。
+- 最终本地完整门禁 695 项结束（659 通过、36 平台跳过），所有依赖审计、应用/GUI 及三个代理启动自检通过，输出 REGRESSION OK。Ubuntu 66 项安装安全测试及原生 systemd/HTTPS 生命周期验收通过，涵盖首次设密、密码/端口保留、同版跳过、拒绝降级、安全卸载、立即重装和旧加密账号/恢复账本可读性。
+- Windows onefile 与 portable 均通过打包后 `--selftest --selftest-gui`。六项公开资产均已完整下载并对照 GitHub SHA-256 校验，Linux 归档及安装脚本同时匹配 SHA256SUMS；Linux 清单 95 项逐一匹配发布提交、版本或固定代理二进制哈希。验证脚本使用禁用换行转换的 Git 归档，原 Git 设置保持不变。
+- v1.1.90 基线、5760 组设置差分及资源测量见下方记录；已验证范围内未发现功能退化或明显负担增加。没有实盘资金操作或用户服务器部署；macOS 为源码 CI 验证，未宣称原生 GUI 或安装包验收。运行中的旧客户端不会自动加载本次源码或发行包。
+- 本次隔离目录的 8991 个测试文件、870 个子目录及所有权/清理清单已按明确路径非强制删除，任务目录确认不存在，约 468 MiB 产物清理完成。没有清理阻断；原 `.venv`、`.venv-regression`、`build`、用户数据及原窗口保留，原窗口仍响应。
+
 ## 2026-11-30 端口测试平台边界
 - main 292de77 的 Windows CI 通过，macOS CI 46296417521 的四个端口子用例失败：macOS 允许此处指定地址与通配地址的复用，与 Linux 不同。安装器入口本来只支持 Linux，故将该原生 socket 语义用例从 POSIX 范围收紧为 Linux；不更改生产实现或共享桌面测试。
 - 发布流程 46296709429 的 Ubuntu 安装安全测试已通过，包含真实 TCP TIME_WAIT 的旧探测复现、新探测成功及四组活动监听器保护。发现 macOS 测试失败后主动取消发布流程，未发布资产，Release 已核验 404；完整卸载重装验收仍待下一轮成功结束。
