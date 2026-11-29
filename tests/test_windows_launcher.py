@@ -27,7 +27,8 @@ class WindowsLauncherTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="windows launcher ")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # TEMP can use Windows 8.3 names or macOS /var symlinks; launch resolves it.
+        self.root = Path(temporary.name).resolve()
         self.python = self.root / ".venv" / "Scripts" / "python.exe"
         self.python.parent.mkdir(parents=True)
         self.python.touch()

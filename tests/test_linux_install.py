@@ -54,18 +54,25 @@ class LinuxInstallTests(unittest.TestCase):
     def test_one_port_version_and_legacy_arguments_are_distinct(self):
         script = Path(__file__).resolve().parents[1] / 'install-linux.sh'
         parse = script.read_text(encoding='utf-8').split('if [[ "$EUID"')[0]
-        parse += '\nprintf "%s\\n" "$action" "$version" "$credentials" "${args[@]}"\n'
+        parse += '\nprintf "%s\\n" "$action" "$version" "$credentials" ${args[@]+"${args[@]}"}\n'
         cases = [
+            ([], ['auto', '', '0']),
             (['27483'], ['auto', '', '0', '--port', '27483']),
             (['27483', '--version', 'v1.1.90'], ['auto', 'v1.1.90', '0', '--port', '27483']),
             (['--version', 'v1.1.90', '--port', '27483'], ['auto', 'v1.1.90', '0', '--port', '27483']),
             (['panel.example.com', '27483', 'fixture-password'], ['auto', '', '1', '--host', 'panel.example.com', '--port', '27483']),
+            (['panel.example.com', '27483', ''], ['auto', '', '1', '--host', 'panel.example.com', '--port', '27483']),
+            (['--update'], ['update', '', '0']),
             (['--update', '--version', 'v1.1.90'], ['update', 'v1.1.90', '0']),
+            (['--update', '--password', ''], ['update', '', '1']),
+            (['--uninstall'], ['uninstall', '', '0']),
             (['--uninstall', '--check'], ['uninstall', '', '0', '--check']),
+            (['--host', '', '--tls-cert', 'path with spaces'], ['auto', '', '0', '--host', '', '--tls-cert', 'path with spaces']),
         ]
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
-                result = subprocess.run(['bash', '-c', parse, 'installer', *arguments], check=True, capture_output=True, text=True, timeout=10)
+                result = subprocess.run(['bash', '-c', parse, 'installer', *arguments], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
         rejected = subprocess.run(['bash', '-c', parse, 'installer', '--update', '--retry-incomplete'], capture_output=True, text=True, timeout=10)
         self.assertNotEqual(rejected.returncode, 0)
@@ -94,10 +101,13 @@ root=Path(args.source).parents[1]
         commands = '\n'.join((f'stage={shlex.quote(str(stage))}',
             'curl() { printf "8.8.8.8"; }',
             f'python3() {{ {shlex.quote(sys.executable)} "$@"; }}'))
-        for existing, arguments in ((0, ['27483', '--version', 'v1.1.90']), (1, ['--update', '--version', 'v1.1.90'])):
-            with self.subTest(existing=existing):
+        cases = ((0, ['27483', '--version', 'v1.1.90']), (1, []), (1, ['--update']),
+                 (1, ['--update', '--version', 'v1.1.90']))
+        for existing, arguments in cases:
+            with self.subTest(existing=existing, arguments=arguments):
                 harness = prefix + commands + f'\nexisting={existing}\n' + bridge
-                result = subprocess.run(['bash', '-c', harness, 'installer', *arguments], check=True, capture_output=True, text=True, timeout=10)
+                result = subprocess.run(['bash', '-c', harness, 'installer', *arguments], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('/#setup=disposable-setup-token', result.stdout)
                 forwarded = json.loads((fixture / 'forwarded.json').read_text())
                 self.assertEqual(Path(forwarded['source']).resolve(), source.resolve())

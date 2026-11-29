@@ -47,7 +47,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if [[ "$action" == update ]]; then
-    for argument in "${args[@]}"; do
+    # Bash 3.2 treats an empty array as unset under nounset; preserve zero words.
+    for argument in ${args[@]+"${args[@]}"}; do
         [[ "$argument" != --retry-incomplete ]] || { printf '%s\n' '--update 不能与 --retry-incomplete 同用。' >&2; exit 1; }
     done
 fi
@@ -83,11 +84,11 @@ if [[ "$action" == uninstall ]]; then
     manager=/opt/xiaojun-exchange/current/linux_exchange/uninstall.py
     [[ -f "$manager" ]] || { printf '%s\n' '现有版本不含安全卸载管理器，请先更新；没有删除任何数据。' >&2; exit 1; }
     # Use the locally installed manager; uninstall never downloads dependencies.
-    exec python3 "$manager" "${args[@]}"
+    exec python3 "$manager" ${args[@]+"${args[@]}"}
 fi
 if [[ "$existing" -eq 0 ]]; then
     port_provided=0
-    for argument in "${args[@]}"; do
+    for argument in ${args[@]+"${args[@]}"}; do
         if [[ "$argument" == --port || "$argument" == --port=* ]]; then port_provided=1; fi
     done
     [[ "$port_provided" -eq 1 ]] || { printf '%s\n' '首次安装请指定面板端口，例如：sudo bash install-linux.sh 26483' >&2; exit 1; }
@@ -97,7 +98,7 @@ command -v python3 >/dev/null || missing+=(python3)
 command -v curl >/dev/null || missing+=(curl)
 [[ -f /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
 if [[ ${#missing[@]} -gt 0 ]]; then
-    if [[ " ${args[*]} " == *" --check "* ]]; then
+    if [[ " ${args[*]-} " == *" --check "* ]]; then
         printf '%s\n' '预检需要先安装 python3、curl 和 ca-certificates' >&2; exit 1
     fi
     timeout 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
@@ -152,7 +153,7 @@ if [[ ! -f "$stage/source/linux_exchange/deploy.py" ]]; then
     exit 1
 fi
 host_provided=0
-for argument in "${args[@]}"; do
+for argument in ${args[@]+"${args[@]}"}; do
     if [[ "$argument" == --host || "$argument" == --host=* ]]; then host_provided=1; fi
 done
 if [[ "$existing" -eq 0 && "$host_provided" -eq 0 ]]; then
@@ -170,9 +171,9 @@ if [[ "$existing" -eq 0 && "$host_provided" -eq 0 ]]; then
 fi
 if [[ "$credentials" -eq 1 ]]; then
     printf '%s\0%s' "$password" "$old_password" | python3 "$stage/source/linux_exchange/deploy.py" \
-        --source "$stage/source" --credentials-stdin "${args[@]}"
+        --source "$stage/source" --credentials-stdin ${args[@]+"${args[@]}"}
 else
-    python3 "$stage/source/linux_exchange/deploy.py" --source "$stage/source" "${args[@]}"
+    python3 "$stage/source/linux_exchange/deploy.py" --source "$stage/source" ${args[@]+"${args[@]}"}
 fi
 # Older supported releases already accept fragment setup tokens, but their
 # installer only printed a command to read the token. Keep version pinning usable.
