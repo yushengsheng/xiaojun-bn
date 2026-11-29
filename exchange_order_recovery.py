@@ -8,6 +8,14 @@ from __future__ import annotations
 import hashlib
 
 
+ORDER_TERMINAL_STATUSES = frozenset({"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"})
+ORDER_UNFILLED_TERMINAL_STATUSES = ORDER_TERMINAL_STATUSES - {"FILLED"}
+
+
+def order_terminal_status(status: str) -> bool:
+    return str(status or "").strip().upper() in ORDER_TERMINAL_STATUSES
+
+
 def exchange_operation_scope(api_key: str) -> str:
     digest = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
     return f"account:{digest[:16]}"

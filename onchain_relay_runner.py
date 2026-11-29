@@ -754,15 +754,6 @@ def _relay_write_failed_export_file(
     )
 
 
-def _wait_for_transaction_success(owner, network: str, txid: str, *, label: str, timeout_seconds: float | None = None) -> dict:
-    tx_hash = str(txid or "").strip()
-    if owner.stop_requested.is_set():
-        raise RuntimeError("任务已停止")
-    if not tx_hash:
-        raise RuntimeError(f"{label}失败：未拿到 txid")
-    return {"transactionHash": tx_hash, "status": "0x1"}
-
-
 def _wait_for_token_balance_at_least(
     owner,
     params: WithdrawRuntimeParams,
@@ -782,29 +773,6 @@ def _wait_for_token_balance_at_least(
             return current_units
         if time.time() >= deadline:
             raise RuntimeError(f"{label}超时：等待余额达到目标值超过 {timeout_value:g} 秒")
-        if owner.stop_requested.wait(RELAY_POLL_INTERVAL_SECONDS):
-            raise RuntimeError("任务已停止")
-
-
-def _wait_for_native_balance_at_most(
-    owner,
-    network: str,
-    address: str,
-    maximum_units: int,
-    *,
-    label: str,
-    timeout_seconds: float | None = None,
-) -> int:
-    timeout_value = max(1.0, float(timeout_seconds if timeout_seconds is not None else RELAY_BALANCE_TIMEOUT_SECONDS))
-    deadline = time.time() + timeout_value
-    while True:
-        if owner.stop_requested.is_set():
-            raise RuntimeError("任务已停止")
-        current_units = owner.client.get_balance_wei(network, address)
-        if current_units <= int(maximum_units):
-            return current_units
-        if time.time() >= deadline:
-            raise RuntimeError(f"{label}超时：等待原生币余额降至目标值以下超过 {timeout_value:g} 秒")
         if owner.stop_requested.wait(RELAY_POLL_INTERVAL_SECONDS):
             raise RuntimeError("任务已停止")
 
@@ -871,16 +839,6 @@ def _relay_asset_totals_text(owner, totals: dict[tuple[str, int], int]) -> str:
         except Exception:
             parts.append(f"{value} {symbol}")
     return "；".join(parts) if parts else "-"
-
-
-def _transaction_receipt_state(owner, network: str, txid: str) -> str:
-    tx_hash = str(txid or "").strip()
-    if not tx_hash:
-        return "missing"
-    receipt = owner.client.get_transaction_receipt(network, tx_hash)
-    if receipt is None:
-        return "pending"
-    return _receipt_state(receipt)
 
 
 def _receipt_state(receipt: dict | None) -> str:
@@ -1566,91 +1524,6 @@ def _relay_auto_forward_tracked_tokens(
         gas_fee_total += gas_cost
         next_nonce += 1
     return current, gas_fee_total, forwarded_parts
-
-
-def _relay_auto_forward_native_balance(
-    owner,
-    record: RelayWalletRecord,
-    *,
-    network: str,
-    relay_addr: str,
-    target: str,
-    native_balance: int,
-    timeout_seconds: float,
-    recovery_timeout_seconds: float,
-) -> tuple[RelayWalletRecord, int, int, str]:
-    gas_price = owner.client.get_gas_price_wei(network)
-    forward_value, gas_cost, _safety_units = _relay_sweep_plan(
-        native_balance,
-        gas_price,
-        owner.client.NATIVE_GAS_LIMIT,
-        keep_safety=False,
-    )
-    if forward_value <= 0:
-        return record, 0, gas_cost, ""
-    relay_private_key = owner.client.credential_to_private_key(record.private_key)
-    nonce = owner.client.get_nonce(network, relay_addr)
-    target_before_units = owner.client.get_balance_wei(network, target)
-    submission = owner.client.submit_native_transfer_reliably(
-        network=network,
-        private_key=relay_private_key,
-        to_address=target,
-        value_wei=forward_value,
-        nonce=nonce,
-        gas_price_wei=gas_price,
-        gas_limit=owner.client.NATIVE_GAS_LIMIT,
-        source_address=relay_addr,
-        recovery_timeout_seconds=recovery_timeout_seconds,
-    )
-    current = _update_relay_record(
-        owner,
-        record,
-        status="token_forward_submitted",
-        token_forward_txid=submission.tx_hash,
-        token_forward_nonce=_tx_nonce_text(nonce),
-        sweep_target=str(record.sweep_target or "").strip(),
-        last_error="",
-    )
-    _append_relay_sweep_log(
-        "recovery_auto_forward_submitted",
-        network=network,
-        relay_address=relay_addr,
-        target=target,
-        token=owner._network_fee_symbol(network),
-        amount_units=str(forward_value),
-        txid=submission.tx_hash,
-    )
-    try:
-        _wait_for_transaction_success(
-            owner,
-            network,
-            submission.tx_hash,
-            label=f"{owner._mask(relay_addr, head=8, tail=6)} 中转原生资产自动续转确认",
-            timeout_seconds=timeout_seconds,
-        )
-        _wait_for_token_balance_at_least(
-            owner,
-            WithdrawRuntimeParams(
-                coin=owner._network_fee_symbol(network),
-                amount="0",
-                network=network,
-                delay=0.0,
-                threads=1,
-                token_decimals=18,
-                token_is_native=True,
-            ),
-            target,
-            target_before_units + forward_value,
-            label=f"{owner._mask(target, head=8, tail=6)} 自动续转到账",
-            timeout_seconds=timeout_seconds,
-        )
-    except Exception as exc:
-        raise RelayAutoForwardPending(
-            f"中转原生资产自动续转已提交，但确认较慢：{exc}",
-            txid=submission.tx_hash,
-        ) from exc
-    current = _update_relay_record(owner, current, status="forwarded", last_error="")
-    return current, forward_value, gas_cost, submission.tx_hash
 
 
 def run_relay_fee_recovery(

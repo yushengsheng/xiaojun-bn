@@ -1,7 +1,7 @@
 """Deployment transactions use real files; service/process boundaries are simulated."""
 import argparse
 import io
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import hashlib
 import json
 import os
@@ -31,6 +31,8 @@ class LinuxDeploymentTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         for key, value in (('ROOT', self.root), ('CONFIG', self.config), ('DATA', self.data), ('UNITS', self.units)):
             self.stack.enter_context(patch.object(install, key, value))
+        self.stack.enter_context(patch.object(install, 'UNINSTALL_BACKUPS', self.base / 'uninstall-backups'))
+        self.stack.enter_context(patch.object(install, 'deployment_lock', side_effect=nullcontext))
         self.args = argparse.Namespace(host=None, port=None, backend_port=None, tls_cert=None, tls_key=None, check=False)
         self.source = self.bundle(self.base / 'source', 'v1.2.4')
 
@@ -112,6 +114,42 @@ class LinuxDeploymentTests(unittest.TestCase):
             self.assertEqual(deploy.main(['--source', str(self.source), '--host', 'panel.example.com']), 0)
             self.assertIn('panel.example.com', fresh.call_args.args[0])
             self.assertIn('26483', fresh.call_args.args[0])
+
+    def test_port_only_install_discovers_host_and_keeps_browser_password_setup(self):
+        with patch.object(install.platform, 'system', return_value='Linux'), patch.object(install.platform, 'machine', return_value='x86_64'), patch.object(deploy.os, 'geteuid', return_value=0, create=True), patch.object(deploy, 'discover_public_host', return_value='8.8.8.8') as discover, patch.object(install, 'main', return_value=0) as fresh, patch.object(deploy, 'apply_password') as password:
+            self.assertEqual(deploy.main(['--source', str(self.source), '--port', '27483']), 0)
+            self.assertIn('8.8.8.8', fresh.call_args.args[0])
+            self.assertIn('27483', fresh.call_args.args[0])
+            self.assertNotIn('--defer-password-setup', fresh.call_args.args[0])
+            self.assertEqual(password.call_args.args[0].new_password, '')
+            discover.assert_called_once()
+
+    def test_explicit_update_never_creates_a_fresh_install(self):
+        with patch.object(install.platform, 'system', return_value='Linux'), patch.object(install.platform, 'machine', return_value='x86_64'), patch.object(deploy.os, 'geteuid', return_value=0, create=True), patch.object(install, 'main') as fresh, patch.object(deploy, 'discover_public_host') as discover:
+            self.assertEqual(deploy.main(['--source', str(self.source), '--update']), 1)
+            fresh.assert_not_called()
+            discover.assert_not_called()
+
+    def test_direct_deploy_refuses_incomplete_uninstall_before_existing_dispatch(self):
+        self.root.mkdir()
+        backup = install.UNINSTALL_BACKUPS / 'uninstalled-fixture'; backup.mkdir(parents=True)
+        (backup / 'uninstall-incomplete.json').write_text('{}')
+        with patch.object(install.platform, 'system', return_value='Linux'), patch.object(install.platform, 'machine', return_value='x86_64'), patch.object(deploy.os, 'geteuid', return_value=0, create=True), patch.object(deploy, 'installed_release') as existing:
+            self.assertEqual(deploy.main(['--source', str(self.source)]), 1)
+            existing.assert_not_called()
+
+    def test_public_host_discovery_rejects_private_invalid_and_oversized_responses(self):
+        def response(value):
+            stream = io.BytesIO(value)
+            stream.geturl = lambda: 'https://lookup.example.com'
+            return stream
+        for first in (b'127.0.0.1', b'not-an-ip', b'8.8.8.8' * 20, b'::1'):
+            with self.subTest(first=first), patch.object(deploy.urllib.request, 'urlopen', side_effect=[response(first), response(b'8.8.4.4\n')]) as lookup:
+                self.assertEqual(deploy.discover_public_host(), '8.8.4.4')
+                self.assertEqual(lookup.call_count, 2)
+                self.assertTrue(all(call.kwargs['timeout'] == 10 for call in lookup.call_args_list))
+        with patch.object(deploy.urllib.request, 'urlopen', side_effect=OSError('offline')), self.assertRaisesRegex(ValueError, '--host'):
+            deploy.discover_public_host()
 
     def test_stage_preexisting_directory_never_removed(self):
         old = self.bundle(self.base / 'old', 'v1.2.3')

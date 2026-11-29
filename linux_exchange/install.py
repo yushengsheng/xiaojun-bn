@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import hashlib
 import ipaddress
 import json
@@ -16,14 +17,63 @@ import ssl
 import subprocess
 import sys
 import time
+import threading
 import urllib.request
+import urllib.parse
 
 ROOT = Path('/opt/xiaojun-exchange')
 CONFIG = Path('/etc/xiaojun-exchange')
 DATA = Path('/var/lib/xiaojun-exchange')
+UNINSTALL_BACKUPS = Path('/var/backups/xiaojun-exchange')
 UNITS = Path('/etc/systemd/system')
 NGINX_UNIT = 'xiaojun-exchange-nginx.service'
 TIMERS = ('xiaojun-exchange-maintenance.timer', 'xiaojun-exchange-logrotate.timer')
+SELF_SERVICE_SETUP_LINK = True
+DEPLOY_LOCK = Path('/run/xiaojun-exchange-deploy.lock')
+_DEPLOY_THREAD_LOCK = threading.RLock()
+_DEPLOY_LOCK_HELD = False
+
+
+@contextmanager
+def deployment_lock():
+    """Share the shell lock and safely reuse it for deploy -> install calls."""
+    global _DEPLOY_LOCK_HELD
+    if platform.system() != 'Linux':
+        raise ValueError('安装管理锁仅支持 Linux')
+    import fcntl
+    if not _DEPLOY_THREAD_LOCK.acquire(blocking=False):
+        raise ValueError('另一个安装、更新或卸载正在进行，请稍后重试')
+    try:
+        if _DEPLOY_LOCK_HELD:
+            yield
+            return
+        descriptor = os.open(DEPLOY_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, 'a') as stream:
+            lock_fd = stream.fileno()
+            try:
+                inherited, opened = os.fstat(9), os.fstat(lock_fd)
+                if (inherited.st_dev, inherited.st_ino) == (opened.st_dev, opened.st_ino):
+                    lock_fd = 9
+            except OSError:
+                pass
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError('另一个安装、更新或卸载正在进行，请稍后重试') from exc
+            _DEPLOY_LOCK_HELD = True
+            try:
+                yield
+            finally:
+                _DEPLOY_LOCK_HELD = False
+            # Closing our stream releases direct-entry locks. Descriptor 9 belongs
+            # to the invoking shell and must remain locked until that shell exits.
+    finally:
+        _DEPLOY_THREAD_LOCK.release()
+
+
+def require_no_incomplete_uninstall():
+    if UNINSTALL_BACKUPS.is_symlink() or any(UNINSTALL_BACKUPS.glob('*/uninstall-incomplete.json')):
+        raise ValueError('卸载备份路径异常或存在未完成的卸载，请先保留现场并核对，拒绝安装或更新')
 
 
 def run(*args, **kwargs):
@@ -95,8 +145,9 @@ def preflight(args):
         raise ValueError('支持 Ubuntu 24.04、Debian 12/13（Python 3.11 或更高）')
     if sys.version_info < (3, 11) or not Path('/run/systemd/system').is_dir():
         raise ValueError('需要 Python 3.11+ 和正在运行的 systemd')
-    if any(p.exists() for p in (ROOT, CONFIG, DATA)) or any(UNITS.glob('xiaojun-exchange-*')):
+    if any(p.exists() or p.is_symlink() for p in (ROOT, CONFIG, DATA)) or any(UNITS.glob('xiaojun-exchange-*')):
         raise ValueError('检测到已有安装或配置，拒绝覆盖。现有交易和数据保持原样；升级须在维护时进行')
+    require_no_incomplete_uninstall()
     custom = bool(args.tls_cert or args.tls_key)
     if bool(args.tls_cert) != bool(args.tls_key):
         raise ValueError('--tls-cert 与 --tls-key 必须同时提供')
@@ -303,7 +354,8 @@ def install(args, version, manifest):
     marker.unlink(missing_ok=True)
     print(f'安装成功：{version}\n网页：https://{args.host}:{args.port}/')
     if not getattr(args, 'defer_password_setup', False):
-        print(f'读取首次初始化码：sudo cat {token}\n在网页录入初始化码并设置程序密码。关闭网页不停止服务器任务。')
+        first_visit = f'https://{args.host}:{args.port}/#setup={urllib.parse.quote(token.read_text().strip(), safe="")}'
+        print(f'首次设置密码（请勿分享此链接）：{first_visit}\n打开此链接后设置程序密码；初始化码仅使用一次。关闭网页不停止服务器任务。')
     if custom:
         print('使用自备证书：请由原证书管理工具负责续期。')
 
@@ -319,7 +371,11 @@ def main(argv=None):
     parser.add_argument('--retry-incomplete', action='store_true', help='重试尚未创建服务的首次安装；拒绝清理运行数据')
     parser.add_argument('--defer-password-setup', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    contexts = ExitStack()
     try:
+        if platform.system() == 'Linux' and os.geteuid() == 0:
+            contexts.enter_context(deployment_lock())
+            require_no_incomplete_uninstall()
         if args.retry_incomplete:
             if args.check:
                 raise ValueError('--check 不能与 --retry-incomplete 同用')
@@ -334,6 +390,8 @@ def main(argv=None):
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f'安装失败：{exc}\n保留配置和数据。若尚未创建服务，可用相同参数加 --retry-incomplete 重试；其他情况请检查服务日志，勿覆盖交易数据。', file=sys.stderr)
         return 1
+    finally:
+        contexts.close()
 
 
 if __name__ == '__main__':

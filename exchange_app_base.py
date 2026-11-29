@@ -33,6 +33,7 @@ from app_paths import (
     WITHDRAW_SUCCESS_FILE,
 )
 from core_models import AccountEntry
+from exchange_controller import ExchangeController
 from exchange_auto_ladder import AutoLadderSettingsStore
 from exchange_binance_client import BinanceClient, SharedRateLimitGate, summarize_exchange_exception
 from exchange_constants import (
@@ -181,7 +182,7 @@ def _require_dict_payload(raw: object) -> None:
         return
     raise RuntimeError("配置文件结构无效")
 
-class ExchangeAppBase(tk.Tk):
+class ExchangeAppBase(ExchangeController, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(get_app_window_title())
@@ -928,40 +929,6 @@ class ExchangeAppBase(tk.Tk):
         ).grid(row=3, column=0, columnspan=3, sticky="w", padx=5, pady=(4, 2))
 
         self.after_idle(self._align_single_status_panel)
-    @staticmethod
-    def _normalized_entry_text(value, *placeholders):
-        text = str(value or "").strip()
-        return "" if text in set(placeholders) else text
-    def _delay_var_value(self, variable, default: int, placeholder: str) -> int:
-        text = self._normalized_entry_text(variable.get(), placeholder)
-        if not text:
-            return int(default)
-        return bounded_int(text, f"{placeholder}延迟(毫秒)", minimum=0, maximum=MAX_WAIT_SECONDS * 1000)
-    @staticmethod
-    def _normalize_trade_account_type(value) -> str:
-        text = str(value or "").strip()
-        return text if text in TRADE_ACCOUNT_TYPE_OPTIONS else TRADE_ACCOUNT_TYPE_DEFAULT
-    @staticmethod
-    def _normalize_trade_mode(value) -> str:
-        text = str(value or "").strip()
-        return text if text in TRADE_MODE_OPTIONS else TRADE_MODE_DEFAULT
-    @staticmethod
-    def _normalize_market_stop_mode(value) -> str:
-        text = str(value or "").strip()
-        return text if text in MARKET_STOP_MODE_OPTIONS else MARKET_STOP_MODE_DEFAULT
-    @staticmethod
-    def _normalize_futures_margin_type(value) -> str:
-        text = str(value or "").strip()
-        if not text:
-            return FUTURES_MARGIN_TYPE_DEFAULT
-        upper_text = text.upper()
-        if upper_text in FUTURES_MARGIN_TYPE_OPTIONS:
-            return upper_text
-        return FUTURES_MARGIN_TYPE_LABEL_TO_VALUE.get(text, FUTURES_MARGIN_TYPE_DEFAULT)
-    @staticmethod
-    def _futures_margin_type_label(value) -> str:
-        normalized = ExchangeAppBase._normalize_futures_margin_type(value)
-        return FUTURES_MARGIN_TYPE_VALUE_TO_LABEL.get(normalized, FUTURES_MARGIN_TYPE_LABEL_CROSSED)
     def _refresh_strategy_panel_layout(self):
         frame_top = getattr(self, "exchange_strategy_frame", None)
         if frame_top is not None:
@@ -1053,265 +1020,6 @@ class ExchangeAppBase(tk.Tk):
     @staticmethod
     def _reprice_threshold_label_text() -> str:
         return "重挂阈值:"
-    @staticmethod
-    def _decimal_field_value(raw_value, field_label: str, *, min_value: Decimal | str | int | float = Decimal("0")) -> Decimal:
-        text = str(raw_value or "").strip()
-        if not text:
-            raise RuntimeError(f"{field_label}不能为空")
-        return finite_decimal(text, field_label, minimum=min_value)
-    def _collect_trade_mode_settings(
-        self,
-        *,
-        trade_account_type_override=None,
-        earn_amount_override=None,
-        earn_amount_all_override=None,
-        earn_auto_subscribe_override=None,
-    ) -> dict[str, object]:
-        account_type_raw = (
-            self.trade_account_type_var.get()
-            if trade_account_type_override is None
-            else trade_account_type_override
-        )
-        trade_account_type = self._normalize_trade_account_type(account_type_raw)
-        mode = self._normalize_trade_mode(self.trade_mode_var.get())
-        stop_mode_var = getattr(self, "market_stop_mode_var", None)
-        market_stop_mode = self._normalize_market_stop_mode(
-            stop_mode_var.get() if stop_mode_var is not None else MARKET_STOP_MODE_DEFAULT
-        )
-        market_stagger_enabled = bool(self.market_stagger_enabled_var.get())
-        spot_symbol_raw = str(self.spot_symbol_var.get() or "")
-        spot_symbol = BinanceClient.normalize_trade_symbol(spot_symbol_raw)
-        if spot_symbol_raw.strip() and spot_symbol_raw != spot_symbol:
-            self.spot_symbol_var.set(spot_symbol)
-        try:
-            stored_rounds = int(self.spot_rounds_var.get())
-        except Exception:
-            stored_rounds = SPOT_ROUNDS_DEFAULT
-        try:
-            stored_futures_rounds = int(self.futures_rounds_var.get())
-        except Exception:
-            stored_futures_rounds = FUTURES_ROUNDS_DEFAULT
-
-        premium_text = str(self.premium_delta_var.get() or "").strip()
-        premium_order_count_text = str(self.premium_order_count_var.get() or PREMIUM_ORDER_COUNT_DEFAULT).strip()
-        premium_append_threshold_text = str(self.premium_append_threshold_var.get() or "").strip()
-        premium_partial_fill = bool(self.premium_partial_fill_var.get())
-        fee_stop_text = str(self.bnb_fee_stop_var.get() or "").strip()
-        bnb_topup_text = str(self.bnb_topup_amount_var.get() or "").strip()
-        reprice_threshold_text = str(self.reprice_threshold_var.get() or "").strip()
-        ladder_layout = str(self.ladder_layout_var.get() or LADDER_LAYOUT_DEFAULT).strip()
-        if ladder_layout not in LADDER_LAYOUT_OPTIONS:
-            ladder_layout = LADDER_LAYOUT_DEFAULT
-            self.ladder_layout_var.set(ladder_layout)
-        ladder_min_pool_notional_text = str(
-            self.ladder_min_pool_notional_var.get() or LADDER_MIN_POOL_NOTIONAL_DEFAULT
-        ).strip()
-        ladder_sell_premium_enabled = bool(self.ladder_sell_premium_enabled_var.get())
-        ladder_sell_premium_text = str(
-            self.ladder_sell_premium_var.get() or LADDER_SELL_PREMIUM_DEFAULT
-        ).strip()
-        futures_symbol_raw = str(self.futures_symbol_var.get() or "")
-        futures_symbol = BinanceClient.normalize_trade_symbol(futures_symbol_raw)
-        if futures_symbol_raw.strip() and futures_symbol_raw != futures_symbol:
-            self.futures_symbol_var.set(futures_symbol)
-        futures_amount_text = str(self.futures_amount_var.get() or "").strip()
-        futures_margin_type = self._normalize_futures_margin_type(self.futures_margin_type_var.get())
-        futures_side = str(self.futures_side_var.get() or FUTURES_SIDE_DEFAULT).strip()
-        earn_asset_raw = str(self.earn_asset_var.get() or "")
-        earn_asset = earn_asset_raw.strip().upper()
-        if earn_asset_raw.strip() and earn_asset_raw != earn_asset:
-            self.earn_asset_var.set(earn_asset)
-        earn_amount_raw = self.earn_amount_var.get() if earn_amount_override is None else earn_amount_override
-        earn_amount_text = str(earn_amount_raw or "").strip()
-        earn_amount_all = bool(
-            self.earn_amount_all_var.get()
-            if earn_amount_all_override is None
-            else earn_amount_all_override
-        )
-        earn_auto_subscribe = bool(
-            self.earn_auto_subscribe_var.get()
-            if earn_auto_subscribe_override is None
-            else earn_auto_subscribe_override
-        )
-        earn_auto_subscribe_only = False
-        premium_value: Decimal | None = None
-        premium_order_count = PREMIUM_ORDER_COUNT_DEFAULT
-        premium_append_threshold_value = Decimal(PREMIUM_APPEND_THRESHOLD_DEFAULT)
-        fee_stop_value: Decimal | None = None
-        bnb_topup_value = Decimal("0")
-        reprice_threshold_value = Decimal(REPRICE_THRESHOLD_DEFAULT)
-        ladder_min_pool_notional_value = Decimal(LADDER_MIN_POOL_NOTIONAL_DEFAULT)
-        ladder_sell_premium_value = Decimal(LADDER_SELL_PREMIUM_DEFAULT)
-        futures_rounds = stored_futures_rounds if stored_futures_rounds > 0 else FUTURES_ROUNDS_DEFAULT
-        futures_amount_value: Decimal | None = None
-        earn_amount_value: Decimal | None = None
-        try:
-            futures_leverage = int(self.futures_leverage_var.get())
-        except Exception:
-            futures_leverage = FUTURES_LEVERAGE_DEFAULT
-
-        if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
-            if not spot_symbol:
-                raise RuntimeError("现货交易对不能为空")
-            if not bnb_topup_text:
-                bnb_topup_text = "0"
-            if not reprice_threshold_text:
-                reprice_threshold_text = REPRICE_THRESHOLD_DEFAULT
-            bnb_topup_value = self._decimal_field_value(bnb_topup_text, "预买BNB金额", min_value=0)
-            reprice_threshold_value = self._decimal_field_value(reprice_threshold_text, "重挂阈值", min_value=0)
-            if mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER}:
-                ladder_min_pool_notional_value = self._decimal_field_value(
-                    ladder_min_pool_notional_text,
-                    "最小分仓成交额",
-                    min_value=0,
-                )
-                if ladder_min_pool_notional_value <= 0:
-                    raise RuntimeError("最小分仓成交额必须大于 0")
-                if ladder_sell_premium_enabled:
-                    ladder_sell_premium_value = self._decimal_field_value(
-                        ladder_sell_premium_text,
-                        "卖出溢价",
-                        min_value=0,
-                    )
-                    if ladder_sell_premium_value <= 0:
-                        raise RuntimeError("勾选溢价挂卖时，卖出溢价必须大于 0")
-
-            if mode in {TRADE_MODE_MARKET, TRADE_MODE_CONVERT}:
-                try:
-                    runtime_rounds = int(self.spot_rounds_var.get())
-                except Exception as exc:
-                    raise RuntimeError(f"{mode}模式下必须填写现货轮次") from exc
-                if runtime_rounds < 0:
-                    raise RuntimeError(f"{mode}模式下现货轮次必须大于等于 0")
-                if mode == TRADE_MODE_MARKET and market_stop_mode == MARKET_STOP_MODE_BNB:
-                    fee_stop_value = self._decimal_field_value(
-                        fee_stop_text,
-                        "剩余bnb手续费",
-                        min_value=0,
-                    )
-                    if fee_stop_value <= 0:
-                        raise RuntimeError("剩余bnb手续费必须大于 0")
-            else:
-                runtime_rounds = stored_rounds if stored_rounds >= 0 else SPOT_ROUNDS_DEFAULT
-                if mode == TRADE_MODE_AUTO_LADDER and runtime_rounds == 0:
-                    raise RuntimeError("自动分仓挂单模式不支持0轮兑换，请将现货轮次设为1或更大")
-                if runtime_rounds != 0:
-                    effective_fee_stop_text = fee_stop_text
-                    if mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER} and not effective_fee_stop_text:
-                        effective_fee_stop_text = "0"
-                    fee_stop_value = self._decimal_field_value(
-                        effective_fee_stop_text,
-                        "剩余bnb手续费",
-                        min_value=0,
-                    )
-                    if mode == TRADE_MODE_PREMIUM:
-                        premium_value = self._decimal_field_value(premium_text, "溢价", min_value=0)
-                        if not premium_append_threshold_text:
-                            premium_append_threshold_text = PREMIUM_APPEND_THRESHOLD_DEFAULT
-                        try:
-                            premium_order_count = int(premium_order_count_text)
-                        except Exception as exc:
-                            raise RuntimeError("笔数格式不正确") from exc
-                        if premium_order_count < 0:
-                            raise RuntimeError("笔数不能小于 0")
-                        premium_append_threshold_value = self._decimal_field_value(
-                            premium_append_threshold_text,
-                            "追加挂单",
-                            min_value=0,
-                        )
-        elif trade_account_type == STOCK_TYPE:
-            runtime_rounds = stored_rounds if stored_rounds >= 0 else SPOT_ROUNDS_DEFAULT
-            StockSettings.parse(stock_payload(self))
-        elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-            runtime_rounds = stored_rounds if stored_rounds >= 0 else SPOT_ROUNDS_DEFAULT
-            if not earn_asset:
-                raise RuntimeError("理财币种不能为空")
-            if earn_amount_all:
-                earn_amount_value = None
-            else:
-                earn_amount_value = (
-                    self._decimal_field_value(earn_amount_text, "理财存入数量", min_value=0)
-                    if earn_amount_text
-                    else Decimal("0")
-                )
-                if earn_amount_value <= 0:
-                    if earn_auto_subscribe:
-                        earn_auto_subscribe_only = True
-                    else:
-                        raise RuntimeError("理财存入数量必须大于 0")
-        else:
-            runtime_rounds = stored_rounds if stored_rounds > 0 else SPOT_ROUNDS_DEFAULT
-            try:
-                futures_rounds = int(self.futures_rounds_var.get())
-            except Exception as exc:
-                raise RuntimeError("合约模式下必须填写轮次") from exc
-            if futures_rounds < 1:
-                raise RuntimeError("合约轮次必须大于等于 1")
-            if not futures_symbol:
-                raise RuntimeError("合约交易对不能为空")
-            futures_amount_value = self._decimal_field_value(futures_amount_text, "合约下单金额", min_value=0)
-            if futures_amount_value <= 0:
-                raise RuntimeError("合约下单金额必须大于 0")
-            try:
-                futures_leverage = int(self.futures_leverage_var.get())
-            except Exception as exc:
-                raise RuntimeError("合约杠杆格式不正确") from exc
-            if futures_leverage < 1 or futures_leverage > 125:
-                raise RuntimeError("合约杠杆必须在 1-125 之间")
-            futures_margin_type = self._normalize_futures_margin_type(futures_margin_type)
-            if futures_side not in FUTURES_SIDE_OPTIONS:
-                futures_side = FUTURES_SIDE_DEFAULT
-
-        return {
-            "trade_account_type": trade_account_type,
-            "stock_settings": stock_payload(self),
-            "trade_mode": mode,
-            "market_stop_mode": market_stop_mode,
-            "market_stagger_enabled": market_stagger_enabled,
-            "spot_rounds": runtime_rounds,
-            "stored_spot_rounds": stored_rounds,
-            "spot_symbol": spot_symbol,
-            "premium_delta": premium_text,
-            "premium_delta_value": premium_value,
-            "premium_order_count": premium_order_count,
-            "premium_append_threshold": premium_append_threshold_text,
-            "premium_append_threshold_value": premium_append_threshold_value,
-            "premium_partial_fill": premium_partial_fill,
-            "bnb_fee_stop": fee_stop_text,
-            "bnb_fee_stop_value": fee_stop_value,
-            "bnb_topup_amount": bnb_topup_text,
-            "bnb_topup_amount_value": bnb_topup_value,
-            "reprice_threshold": reprice_threshold_text,
-            "reprice_threshold_value": reprice_threshold_value,
-            "ladder_layout": ladder_layout,
-            "ladder_min_pool_notional": ladder_min_pool_notional_text,
-            "ladder_min_pool_notional_value": ladder_min_pool_notional_value,
-            "ladder_sell_premium_enabled": ladder_sell_premium_enabled,
-            "ladder_sell_premium": ladder_sell_premium_text,
-            "ladder_sell_premium_value": ladder_sell_premium_value,
-            "futures_symbol": futures_symbol,
-            "futures_rounds": futures_rounds,
-            "stored_futures_rounds": stored_futures_rounds,
-            "futures_amount": futures_amount_text,
-            "futures_amount_value": futures_amount_value,
-            "futures_leverage": futures_leverage,
-            "futures_margin_type": futures_margin_type,
-            "futures_side": futures_side,
-            "earn_asset": earn_asset,
-            "earn_amount": earn_amount_text,
-            "earn_amount_value": earn_amount_value,
-            "earn_amount_all": earn_amount_all,
-            "earn_auto_subscribe": earn_auto_subscribe,
-            "earn_auto_subscribe_only": earn_auto_subscribe_only,
-        }
-    def _rate_limit_wait_seconds_value(self) -> int:
-        try:
-            value = int(str(self.rate_limit_wait_var.get() or "").strip())
-        except Exception as exc:
-            raise RuntimeError("限流等待秒数格式不正确") from exc
-        if value < 1 or value > 3600:
-            raise RuntimeError("限流等待秒数必须在 1-3600 之间")
-        return value
     def _install_entry_placeholder(self, entry, variable, placeholder: str):
         placeholder_color = "#8a8a8a"
         normal_color = entry.cget("fg")
@@ -1656,106 +1364,9 @@ class ExchangeAppBase(tk.Tk):
             except Exception:
                 pass
         self._complete_close_when_idle()
-    def _cancel_after_token(self, attr_name: str) -> None:
-        token = getattr(self, attr_name, None)
-        if token is None:
-            return
-        setattr(self, attr_name, None)
-        try:
-            self.after_cancel(token)
-        except Exception:
-            pass
-    def _start_managed_thread(self, target, *, args=(), kwargs=None, name: str = "app-bg", daemon: bool = True) -> threading.Thread:
-        call_kwargs = dict(kwargs or {})
 
-        def runner():
-            try:
-                target(*args, **call_kwargs)
-            except Exception:
-                logger.exception("交易所后台线程异常：%s", name)
-            finally:
-                current = threading.current_thread()
-                with self._managed_threads_lock:
-                    self._managed_threads.discard(current)
 
-        thread = threading.Thread(target=runner, daemon=daemon, name=name)
-        with self._managed_threads_lock:
-            self._managed_threads.add(thread)
-        thread.start()
-        return thread
-    def _managed_threads_snapshot(self) -> list[threading.Thread]:
-        current = threading.current_thread()
-        with self._managed_threads_lock:
-            return [t for t in self._managed_threads if t is not current and t.is_alive()]
-    def _join_managed_threads(self, timeout_total: float = 1.0) -> None:
-        deadline = time.monotonic() + max(0.0, float(timeout_total))
-        while True:
-            alive_threads = self._managed_threads_snapshot()
-            if not alive_threads:
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            per_thread = max(0.05, remaining / max(1, len(alive_threads)))
-            for thread in alive_threads:
-                thread.join(per_thread)
-    def _background_shutdown_pending(self) -> bool:
-        if self.worker_thread and self.worker_thread.is_alive():
-            return True
-        if self._managed_threads_snapshot():
-            return True
-        page = getattr(self, "onchain_page", None)
-        if page is not None and (bool(getattr(page, "is_running", False)) or bool(getattr(page, "shutdown_pending", lambda: False)())):
-            return True
-        return False
 
-    def _pending_cleanup_snapshot(self) -> list[Strategy]:
-        with self._cleanup_state_lock:
-            return list(self._pending_strategy_cleanups.values())
-
-    def _record_strategy_cleanup(self, strategy: Strategy) -> None:
-        with self._cleanup_state_lock:
-            if strategy.cleanup_confirmed or getattr(strategy, "cleanup_exhausted", False):
-                self._pending_strategy_cleanups.pop(id(strategy), None)
-            else:
-                self._pending_strategy_cleanups[id(strategy)] = strategy
-        if not self._closing and strategy.stop_cleanup_requested and not getattr(strategy, "cleanup_exhausted", False):
-            self._dispatch_ui(self._retry_pending_cleanups)
-
-    def _retry_pending_cleanups(self) -> None:
-        if self._cleanup_retry_running or not self._pending_cleanup_snapshot():
-            return
-        if not self._closing and not any(strategy.stop_cleanup_requested for strategy in self._pending_cleanup_snapshot()):
-            return
-        if self._background_shutdown_pending() or time.monotonic() < self._cleanup_retry_after:
-            if not self._closing:
-                self.after(500, self._retry_pending_cleanups)
-            return
-        self._cleanup_retry_running = True
-
-        def retry():
-            attempted = self._pending_cleanup_snapshot()
-            try:
-                for strategy in attempted:
-                    if not self._closing and not strategy.stop_cleanup_requested:
-                        continue
-                    try:
-                        strategy.retry_stop_cleanup()
-                    except Exception as exc:
-                        strategy.cleanup_error = str(exc)
-                        logger.error("停止清理重试失败：%s", exc)
-                    finally:
-                        self._close_binance_client_instance(strategy.c)
-                self._dispatch_ui(lambda: self.status_var.set("状态：清理失败" if any(
-                    getattr(strategy, "cleanup_exhausted", False) for strategy in attempted
-                ) else "状态：停止清理完成" if not self._pending_cleanup_snapshot() else "状态：正在清理"))
-            finally:
-                self._cleanup_retry_after = time.monotonic() + 2.0
-                self._cleanup_retry_running = False
-                if not self._closing:
-                    self._dispatch_ui(self._retry_pending_cleanups)
-
-        self._start_managed_thread(retry, name="exchange-stop-cleanup")
     def _complete_close_when_idle(self):
         self._close_wait_after_token = None
         self._retry_pending_cleanups()
@@ -1810,10 +1421,6 @@ class ExchangeAppBase(tk.Tk):
         self._join_managed_threads(timeout_total=1.0)
         self._clear_current_binance_client()
         self.destroy()
-    def _dispatch_ui(self, callback) -> None:
-        if self._closing:
-            return
-        dispatch_ui_callback(self, callback, root=self)
 
 
 _STAR_EXPORT_NAMES = {

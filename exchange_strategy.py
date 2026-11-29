@@ -53,6 +53,7 @@ from exchange_constants import (
     TRADE_MODE_PREMIUM,
 )
 from exchange_logging import logger
+from exchange_order_recovery import ORDER_TERMINAL_STATUSES, ORDER_UNFILLED_TERMINAL_STATUSES, order_terminal_status
 
 
 class _AutoLadderMarketPause(RuntimeError):
@@ -1006,7 +1007,7 @@ class Strategy:
             if status == "FILLED":
                 self._journal_order_state(order_id, side_u, "completed", exchange_status=status)
                 return "filled", order
-            if status in {"CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+            if status in ORDER_UNFILLED_TERMINAL_STATUSES:
                 self._journal_order_state(order_id, side_u, "cancelled", exchange_status=status)
                 raise RuntimeError(f"订单未成交，状态={status}")
 
@@ -1115,7 +1116,7 @@ class Strategy:
 
         if latest_order is not None:
             latest_status = str(latest_order.get("status") or "").upper()
-            if latest_status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+            if latest_status in ORDER_TERMINAL_STATUSES:
                 self._journal_order_state(order_id, side, "completed" if latest_status == "FILLED" else "cancelled", exchange_status=latest_status)
                 return latest_order
 
@@ -1140,7 +1141,7 @@ class Strategy:
                 if isinstance(cancel_result, dict)
                 else ""
             )
-            if cancel_status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+            if cancel_status in ORDER_TERMINAL_STATUSES:
                 self._journal_order_state(order_id, side, "completed" if cancel_status == "FILLED" else "cancelled", exchange_status=cancel_status)
                 return dict(cancel_result)
             raise RuntimeError(f"订单 #{order_id} 撤销后状态未确认")
@@ -1300,7 +1301,7 @@ class Strategy:
                     filled_orders.append((side_u, order))
                     active_orders.pop(side_u, None)
                     continue
-                if status in {"CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+                if status in ORDER_UNFILLED_TERMINAL_STATUSES:
                     active_orders.pop(side_u, None)
                     continue
 
@@ -1387,7 +1388,7 @@ class Strategy:
 
     @staticmethod
     def _order_terminal_status(status: str) -> bool:
-        return str(status or "").strip().upper() in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
+        return order_terminal_status(status)
 
     def _place_premium_split_buy_order(self, quote_amount: Decimal, price: Decimal, slot_index: int) -> dict | None:
         quote_asset = self.c.get_spot_quote_asset(self.spot_symbol)
@@ -2003,7 +2004,7 @@ class Strategy:
                     status = str(order.get("status") or "").upper()
                     executed_qty = self._order_executed_qty_decimal(order)
 
-                    if status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+                    if status in ORDER_TERMINAL_STATUSES:
                         active_buy_orders.pop(order_key, None)
 
                     if status == "FILLED" or (status in {"CANCELED", "EXPIRED", "EXPIRED_IN_MATCH"} and executed_qty > 0):
@@ -2052,7 +2053,7 @@ class Strategy:
                             BinanceClient._format_decimal(avg_price),
                         )
                         self._emit_progress(progress_cb, step, max(step, 1), f"{mode_name}分笔 {step} 完成")
-                    elif status in {"CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+                    elif status in ORDER_UNFILLED_TERMINAL_STATUSES:
                         active_sell_orders.pop(order_key, None)
                         logger.warning(
                             "溢价单模式卖单结束，状态=%s，原挂价=%s",

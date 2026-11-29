@@ -1,333 +1,187 @@
 Option Explicit
 
-Dim fso, shell, scriptDir, targetScript, pythonCmd, launchCmd
-
+' Both Windows entry points use the same bootstrap and project runtime.
+Dim fso, shell, scriptDir, helper, pythonCmd, command, rc, resolveOnly, stream, bytes, probeResults
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
-
+Set probeResults = CreateObject("Scripting.Dictionary")
+probeResults.CompareMode = 1
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-targetScript = FindMainScript(scriptDir)
+helper = fso.BuildPath(scriptDir, "tools\windows_launcher.py")
+resolveOnly = False
+If WScript.Arguments.Count > 0 Then resolveOnly = (WScript.Arguments(0) = "--resolve")
 
-If targetScript = "" Then
-    MsgBox "Main script was not found." & vbCrLf & scriptDir, vbCritical, "Launch Failed"
-    WScript.Quit 1
+If Not fso.FileExists(helper) Then Fail "The shared Windows launcher was not found."
+pythonCmd = ResolvePython()
+If pythonCmd = "" Then Fail "Could not find Python 3.11 or later. Install Python, then try again."
+If resolveOnly Then
+    If WScript.Arguments.Count <> 2 Then Fail "The runtime result path is missing."
+    ' BAT reads UTF-8 after chcp 65001. Remove the BOM before writing the path.
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 2
+    stream.Charset = "utf-8"
+    stream.Open
+    stream.WriteText pythonCmd
+    stream.Position = 0
+    stream.Type = 1
+    stream.Position = 3
+    bytes = stream.Read
+    stream.Position = 0
+    stream.Write bytes
+    stream.SetEOS
+    stream.SaveToFile WScript.Arguments(1), 2
+    stream.Close
+    WScript.Quit 0
 End If
-
-pythonCmd = ResolvePythonGuiCommand()
-If pythonCmd = "" Then
-    MsgBox "Could not find a usable pythonw.exe or python.exe.", vbCritical, "Launch Failed"
-    WScript.Quit 1
-End If
-
-If Not EnsureRuntimeDependencies(pythonCmd) Then
-    MsgBox "Auto-installing runtime dependencies failed." & vbCrLf & _
-           "Please run:" & vbCrLf & _
-           CliPythonCommand(pythonCmd) & " -m pip install --user --require-hashes -r requirements.lock", _
-           vbCritical, "Launch Failed"
-    WScript.Quit 1
-End If
-
 shell.CurrentDirectory = scriptDir
-launchCmd = Quote(pythonCmd) & " " & Quote(targetScript)
-shell.Run launchCmd, 0, False
-
-Function FindMainScript(folderPath)
-    Dim candidate
-    candidate = fso.BuildPath(folderPath, ChrW(&H5C0F) & ChrW(&H519B) & "bn.py")
-    If FileExistsSafe(candidate) Then
-        FindMainScript = candidate
-    Else
-        FindMainScript = ""
-    End If
-End Function
-
-Function ResolvePythonGuiCommand()
-    Dim candidate
-
-    candidate = PreferPythonGuiCommand(ResolvePyLauncherPython())
-    If candidate <> "" Then
-        ResolvePythonGuiCommand = candidate
-        Exit Function
-    End If
-
-    candidate = PreferPythonGuiCommand(ResolveWhereExecutable("pythonw.exe"))
-    If candidate <> "" Then
-        ResolvePythonGuiCommand = candidate
-        Exit Function
-    End If
-
-    candidate = PreferPythonGuiCommand(ResolveWhereExecutable("python.exe"))
-    If candidate <> "" Then
-        ResolvePythonGuiCommand = candidate
-        Exit Function
-    End If
-
-    candidate = ResolveLatestLocalPython()
-    If candidate <> "" Then
-        ResolvePythonGuiCommand = candidate
-        Exit Function
-    End If
-
-    ResolvePythonGuiCommand = ""
-End Function
-
-Function ResolvePyLauncherPython()
-    Dim execObj, output, exePath
-    On Error Resume Next
-    Set execObj = shell.Exec("py -3 -c ""import sys; print(sys.executable)""")
-    If Err.Number <> 0 Then
-        Err.Clear
-        ResolvePyLauncherPython = ""
-        Exit Function
-    End If
+command = Quote(pythonCmd) & " -I -S -X utf8 " & Quote(helper)
+On Error Resume Next
+rc = shell.Run(command, 0, True)
+If Err.Number <> 0 Then
+    Err.Clear
     On Error GoTo 0
+    Fail "Could not start the Python runtime. Run the debug launcher for diagnostics."
+End If
+On Error GoTo 0
+WScript.Quit rc
 
-    Do While execObj.Status = 0
-        WScript.Sleep 50
-    Loop
-
-    If execObj.ExitCode <> 0 Then
-        ResolvePyLauncherPython = ""
-        Exit Function
-    End If
-
-    output = Trim(execObj.StdOut.ReadAll)
-    exePath = FirstLine(output)
-    If IsAcceptablePythonPath(exePath) Then
-        ResolvePyLauncherPython = exePath
+Sub Fail(message)
+    If resolveOnly Then
+        WScript.Echo "[ERROR] " & message
     Else
-        ResolvePyLauncherPython = ""
+        MsgBox message, vbCritical, "Launch Failed"
     End If
-End Function
+    WScript.Quit 1
+End Sub
 
-Function PreferPythonGuiCommand(pyExe)
-    Dim pywExe
-    pyExe = Trim(pyExe)
-    If Not IsAcceptablePythonPath(pyExe) Then
-        PreferPythonGuiCommand = ""
-        Exit Function
-    End If
-
-    pywExe = ReplacePythonExeWithPythonw(pyExe)
-    If IsAcceptablePythonPath(pywExe) Then
-        PreferPythonGuiCommand = pywExe
-        Exit Function
-    End If
-
-    PreferPythonGuiCommand = pyExe
-End Function
-
-Function CliPythonCommand(pyExe)
-    Dim folderPath, candidate
-    pyExe = Trim(pyExe)
-    If pyExe = "" Then
-        CliPythonCommand = ""
-        Exit Function
-    End If
-    If LCase(Right(pyExe, 11)) = "pythonw.exe" Then
-        folderPath = fso.GetParentFolderName(pyExe)
-        candidate = fso.BuildPath(folderPath, "python.exe")
-        If FileExistsSafe(candidate) Then
-            CliPythonCommand = candidate
+Function ResolvePython()
+    Dim candidate, line, rootPath, folder, bestPath, bestVersion, digits, re
+    candidate = fso.BuildPath(scriptDir, ".venv\Scripts\python.exe")
+    If Acceptable(candidate) Then
+        candidate = ProbePython(Quote(candidate))
+        If Acceptable(candidate) Then
+            ResolvePython = candidate
             Exit Function
         End If
     End If
-    CliPythonCommand = pyExe
-End Function
 
-Function EnsureRuntimeDependencies(pyExe)
-    Dim cliPy, checkCmd, installCmd, rc
-    cliPy = CliPythonCommand(pyExe)
-    If cliPy = "" Then
-        EnsureRuntimeDependencies = False
+    candidate = ProbePython("py -3")
+    If Acceptable(candidate) Then
+        ResolvePython = candidate
         Exit Function
     End If
 
-    checkCmd = Quote(cliPy) & " -c " & Quote("import importlib.util, sys; required=['requests','socks','eth_account','eth_utils']; modern_ok=importlib.util.find_spec('cryptography') is not None or importlib.util.find_spec('Crypto') is not None; sys.exit(0 if (all(importlib.util.find_spec(m) for m in required) and modern_ok) else 1)")
-    rc = RunHiddenAndWait(checkCmd)
-    If rc = 0 Then
-        EnsureRuntimeDependencies = True
-        Exit Function
-    End If
-
-    installCmd = Quote(cliPy) & " -m pip install --user --require-hashes -r " & Quote(fso.BuildPath(scriptDir, "requirements.lock"))
-    rc = RunHiddenAndWait(installCmd)
-    If rc <> 0 Then
-        EnsureRuntimeDependencies = False
-        Exit Function
-    End If
-
-    EnsureRuntimeDependencies = (RunHiddenAndWait(checkCmd) = 0)
-End Function
-
-Function RunHiddenAndWait(commandText)
-    On Error Resume Next
-    RunHiddenAndWait = shell.Run(commandText, 0, True)
-    If Err.Number <> 0 Then
-        Err.Clear
-        RunHiddenAndWait = -1
-    End If
-    On Error GoTo 0
-End Function
-
-Function ResolveWhereExecutable(commandName)
-    Dim execObj, output, exePath
-    On Error Resume Next
-    Set execObj = shell.Exec("cmd /c where " & commandName)
-    If Err.Number <> 0 Then
-        Err.Clear
-        ResolveWhereExecutable = ""
-        Exit Function
-    End If
-    On Error GoTo 0
-
-    Do While execObj.Status = 0
-        WScript.Sleep 50
-    Loop
-
-    If execObj.ExitCode <> 0 Then
-        ResolveWhereExecutable = ""
-        Exit Function
-    End If
-
-    output = Trim(execObj.StdOut.ReadAll)
-    exePath = FirstLine(output)
-    If IsAcceptablePythonPath(exePath) Then
-        ResolveWhereExecutable = exePath
-    Else
-        ResolveWhereExecutable = ""
-    End If
-End Function
-
-Function ResolveLatestLocalPython()
-    Dim rootPath, rootFolder, subFolder, candidate, bestPath, bestDigits, digits, folderName
-    rootPath = shell.ExpandEnvironmentStrings("%LocalAppData%") & "\Programs\Python"
-    If Not fso.FolderExists(rootPath) Then
-        ResolveLatestLocalPython = ""
-        Exit Function
-    End If
-
-    On Error Resume Next
-    Set rootFolder = fso.GetFolder(rootPath)
-    If Err.Number <> 0 Then
-        Err.Clear
-        ResolveLatestLocalPython = ""
-        Exit Function
-    End If
-    On Error GoTo 0
-
-    bestPath = ""
-    bestDigits = ""
-    For Each subFolder In rootFolder.SubFolders
-        folderName = UCase(subFolder.Name)
-        digits = DigitsOnly(subFolder.Name)
-        If Left(folderName, 6) = "PYTHON" And digits <> "" Then
-            candidate = PreferPythonGuiCommand(fso.BuildPath(subFolder.Path, "python.exe"))
-            If candidate = "" Then
-                candidate = PreferPythonGuiCommand(fso.BuildPath(subFolder.Path, "pythonw.exe"))
-            End If
-            If candidate <> "" Then
-                If bestDigits = "" Or CompareDigitText(digits, bestDigits) > 0 Then
-                    bestDigits = digits
-                    bestPath = candidate
+    ' Read Unicode PATH entries directly; console output can lose non-ASCII paths.
+    For Each line In Split(shell.ExpandEnvironmentStrings("%PATH%"), ";")
+        candidate = Replace(Trim(line), Chr(34), "")
+        If candidate <> "" Then
+            candidate = fso.BuildPath(candidate, "python.exe")
+            If Acceptable(candidate) Then
+                candidate = ProbePython(Quote(candidate))
+                If Acceptable(candidate) Then
+                    ResolvePython = candidate
+                    Exit Function
                 End If
             End If
         End If
     Next
 
-    ResolveLatestLocalPython = bestPath
+    rootPath = shell.ExpandEnvironmentStrings("%LocalAppData%") & "\Programs\Python"
+    bestPath = ""
+    bestVersion = -1
+    Set re = New RegExp
+    re.Pattern = "[^0-9]"
+    re.Global = True
+    If fso.FolderExists(rootPath) Then
+        For Each folder In fso.GetFolder(rootPath).SubFolders
+            If UCase(Left(folder.Name, 6)) = "PYTHON" Then
+                candidate = fso.BuildPath(folder.Path, "python.exe")
+                digits = re.Replace(folder.Name, "")
+                If digits <> "" And Len(digits) < 9 And Acceptable(candidate) Then
+                    If CDbl(digits) > bestVersion Then
+                        candidate = ProbePython(Quote(candidate))
+                        If Acceptable(candidate) Then
+                            bestVersion = CDbl(digits)
+                            bestPath = candidate
+                        End If
+                    End If
+                End If
+            End If
+        Next
+    End If
+    ResolvePython = bestPath
 End Function
 
-Function ReplacePythonExeWithPythonw(pyExe)
-    Dim folderPath, candidate
-    If pyExe = "" Then
-        ReplacePythonExeWithPythonw = ""
+Function ProbePython(commandText)
+    Dim process, ticks, resultPath, resultFile, probe
+    ProbePython = ""
+    If probeResults.Exists(commandText) Then
+        ProbePython = probeResults(commandText)
         Exit Function
     End If
-    folderPath = fso.GetParentFolderName(pyExe)
-    candidate = fso.BuildPath(folderPath, "pythonw.exe")
-    If FileExistsSafe(candidate) Then
-        ReplacePythonExeWithPythonw = candidate
-    Else
-        ReplacePythonExeWithPythonw = ""
-    End If
-End Function
-
-Function IsWindowsAppsAlias(pathText)
-    Dim normalized
-    normalized = LCase(Trim(CStr(pathText)))
-    If normalized = "" Then
-        IsWindowsAppsAlias = False
-        Exit Function
-    End If
-    IsWindowsAppsAlias = (InStr(normalized, "\microsoft\windowsapps\") > 0)
-End Function
-
-Function IsAcceptablePythonPath(pathText)
-    pathText = Trim(CStr(pathText))
-    If pathText = "" Then
-        IsAcceptablePythonPath = False
-        Exit Function
-    End If
-    If IsWindowsAppsAlias(pathText) Then
-        IsAcceptablePythonPath = False
-        Exit Function
-    End If
-    IsAcceptablePythonPath = FileExistsSafe(pathText)
-End Function
-
-Function FileExistsSafe(pathText)
+    probeResults.Add commandText, ""
+    resultPath = fso.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), fso.GetTempName())
+    probe = "import sys; from pathlib import Path; sys.exit(1) if sys.version_info < (3, 11) else None; Path(sys.argv[1]).write_text(sys.executable, encoding='utf-16')"
     On Error Resume Next
-    FileExistsSafe = fso.FileExists(pathText)
+    Set process = shell.Exec(commandText & " -I -S -c " & Quote(probe) & " " & Quote(resultPath))
     If Err.Number <> 0 Then
         Err.Clear
-        FileExistsSafe = False
+        Exit Function
     End If
     On Error GoTo 0
-End Function
-
-Function FirstLine(text)
-    Dim normalized, lines
-    normalized = Replace(text, vbCrLf, vbLf)
-    normalized = Replace(normalized, vbCr, vbLf)
-    lines = Split(normalized, vbLf)
-    If UBound(lines) >= 0 Then
-        FirstLine = Trim(lines(0))
-    Else
-        FirstLine = ""
-    End If
-End Function
-
-Function DigitsOnly(text)
-    Dim i, ch, result
-    result = ""
-    For i = 1 To Len(text)
-        ch = Mid(text, i, 1)
-        If ch >= "0" And ch <= "9" Then
-            result = result & ch
+    ticks = 0
+    Do While process.Status = 0
+        If ticks >= 200 Then
+            StopProbe process
+            Exit Do
         End If
-    Next
-    DigitsOnly = result
+        WScript.Sleep 50
+        ticks = ticks + 1
+    Loop
+    ' Do not read inherited stdout pipes: a descendant can hold them open after
+    ' the probe exits. A small Unicode result file also preserves non-ASCII paths.
+    On Error Resume Next
+    If process.Status <> 0 Then
+        If process.ExitCode = 0 And fso.FileExists(resultPath) Then
+            Set resultFile = fso.OpenTextFile(resultPath, 1, False, -1)
+            ProbePython = Trim(resultFile.ReadAll)
+            resultFile.Close
+        End If
+    End If
+    If fso.FileExists(resultPath) Then fso.DeleteFile resultPath
+    Err.Clear
+    On Error GoTo 0
+    probeResults(commandText) = ProbePython
 End Function
 
-Function CompareDigitText(leftText, rightText)
-    leftText = CStr(leftText)
-    rightText = CStr(rightText)
-    If Len(leftText) > Len(rightText) Then
-        CompareDigitText = 1
-        Exit Function
+Sub StopProbe(process)
+    Dim killer, ticks
+    On Error Resume Next
+    Set killer = shell.Exec(Quote(shell.ExpandEnvironmentStrings("%SystemRoot%\System32\taskkill.exe")) & " /PID " & process.ProcessID & " /T /F")
+    If Err.Number = 0 Then
+        ticks = 0
+        Do While killer.Status = 0 And ticks < 40
+            WScript.Sleep 50
+            ticks = ticks + 1
+        Loop
+        If killer.Status = 0 Then killer.Terminate
     End If
-    If Len(leftText) < Len(rightText) Then
-        CompareDigitText = -1
-        Exit Function
+    Err.Clear
+    If process.Status = 0 Then process.Terminate
+    On Error GoTo 0
+End Sub
+
+Function Acceptable(pathText)
+    Acceptable = False
+    If pathText = "" Then Exit Function
+    If InStr(LCase(pathText), "\microsoft\windowsapps\") > 0 Then Exit Function
+    On Error Resume Next
+    Acceptable = fso.FileExists(pathText)
+    If Err.Number <> 0 Then
+        Err.Clear
+        Acceptable = False
     End If
-    If leftText > rightText Then
-        CompareDigitText = 1
-    ElseIf leftText < rightText Then
-        CompareDigitText = -1
-    Else
-        CompareDigitText = 0
-    End If
+    On Error GoTo 0
 End Function
 
 Function Quote(text)

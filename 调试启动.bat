@@ -1,58 +1,30 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
-
 cd /d "%~dp0"
-set "TARGET=%~dp0小军bn.py"
+set "LAUNCH_RESULT=%TEMP%\xiaojun-python-%RANDOM%-%RANDOM%.tmp"
+cscript //nologo "%~dp0launch_hidden.vbs" --resolve "%LAUNCH_RESULT%"
+set "LAUNCH_EXIT=%errorlevel%"
+set "LAUNCH_PYTHON="
+if exist "%LAUNCH_RESULT%" (
+    set /p "LAUNCH_PYTHON="<"%LAUNCH_RESULT%"
+    del /q "%LAUNCH_RESULT%" >nul 2>nul
+)
+if not "%LAUNCH_EXIT%"=="0" goto finished
+if not defined LAUNCH_PYTHON (
+    echo [ERROR] The Python runtime could not be resolved.
+    set "LAUNCH_EXIT=1"
+    goto finished
+)
+"%LAUNCH_PYTHON%" -I -S -X utf8 "%~dp0tools\windows_launcher.py" --debug
+set "LAUNCH_EXIT=%errorlevel%"
 
-if not exist "%TARGET%" (
-    echo [ERROR] Main script not found:
-    echo %TARGET%
+:finished
+if not "%LAUNCH_EXIT%"=="0" (
     echo.
+    echo [ERROR] Startup failed. See the diagnostics above.
     pause
-    exit /b 1
 )
-
-where py >nul 2>nul
-if %errorlevel%==0 (
-    set "PYTHON_CMD=py -3"
-) else (
-    where python >nul 2>nul
-    if %errorlevel%==0 (
-        set "PYTHON_CMD=python"
-    ) else (
-        echo [ERROR] Python 3 was not found.
-        echo Install Python 3, then run this launcher again.
-        pause
-        exit /b 1
-    )
-)
-
-%PYTHON_CMD% -c "import importlib.util, sys; missing=[]; mapping={'requests':'requests','socks':'PySocks','eth_account':'eth-account','eth_utils':'eth-utils'}; [missing.append(pkg) for mod,pkg in mapping.items() if importlib.util.find_spec(mod) is None]; modern_ok=importlib.util.find_spec('cryptography') is not None or importlib.util.find_spec('Crypto') is not None; sys.exit(0 if (not missing and modern_ok) else 1)"
-if %errorlevel% neq 0 (
-    echo [INFO] Installing runtime dependencies...
-    %PYTHON_CMD% -m pip install --user --require-hashes -r requirements.lock
-    if %errorlevel% neq 0 (
-        echo [ERROR] Dependency installation failed.
-        echo Try:
-        echo   %PYTHON_CMD% -m pip install --user --require-hashes -r requirements.lock
-        pause
-        exit /b %errorlevel%
-    )
-)
-
-%PYTHON_CMD% "%TARGET%"
-
-if %errorlevel% neq 0 (
-    echo.
-    echo [ERROR] Program failed to start.
-    echo If needed, install dependencies:
-    echo   py -3 -m pip install --require-hashes -r requirements.lock
-    pause
-    exit /b %errorlevel%
-)
-
-endlocal
-exit /b 0
+exit /b %LAUNCH_EXIT%

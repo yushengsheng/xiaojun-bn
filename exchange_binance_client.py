@@ -19,6 +19,7 @@ import requests
 from urllib3.exceptions import NewConnectionError
 
 from system_proxy import configure_requests_session_for_proxy
+from exchange_order_recovery import ORDER_TERMINAL_STATUSES, ORDER_UNFILLED_TERMINAL_STATUSES
 
 
 FUTURES_MARGIN_TYPE_DEFAULT = "CROSSED"
@@ -311,7 +312,7 @@ class BinanceClient:
         "/fapi/v1/positionSide/dual", "/fapi/v1/marginType", "/fapi/v1/leverage",
     })
     ORDER_PATHS = {"/api/v3/order": "spot", "/fapi/v1/order": "um_futures"}
-    ORDER_TERMINAL_STATUSES = frozenset({"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"})
+    ORDER_TERMINAL_STATUSES = ORDER_TERMINAL_STATUSES
     _shared_convert_exchange_info_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
     _shared_convert_asset_info_cache: dict[str, int] | None = None
     _shared_convert_cached_at: dict[object, float] = {}
@@ -3165,7 +3166,7 @@ class BinanceClient:
             status = str(order.get("status") or "").upper()
             if status == "FILLED":
                 return order
-            if status in {"CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+            if status in ORDER_UNFILLED_TERMINAL_STATUSES:
                 raise RuntimeError(f"订单未成交，状态={status}")
             time.sleep(max(0.2, float(poll_interval)))
 
@@ -3175,7 +3176,7 @@ class BinanceClient:
         status = str(order_data.get("status") or "").strip().upper()
         if status == "FILLED":
             return order_data
-        if status in {"CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+        if status in ORDER_UNFILLED_TERMINAL_STATUSES:
             raise BinanceAPIError(-2010, f"市价订单未完整成交，状态={status}")
         order_id = order_data.get("orderId")
         if order_id in (None, ""):

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import argparse
 import getpass
-from contextlib import contextmanager
+import ipaddress
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,21 @@ from linux_exchange.ipc import call
 WORKER = 'xiaojun-exchange-worker.service'
 WEB = 'xiaojun-exchange-web.service'
 MAINTENANCE = 'xiaojun-exchange-maintenance.timer'
+
+
+def discover_public_host():
+    """Use bounded HTTPS lookups; never guess a private or IPv6 address."""
+    for endpoint in ('https://api4.ipify.org', 'https://ipv4.icanhazip.com'):
+        try:
+            with urllib.request.urlopen(endpoint, timeout=10) as response:
+                if urllib.parse.urlsplit(response.geturl()).scheme != 'https':
+                    continue
+                address = ipaddress.IPv4Address(response.read(65).decode('ascii').strip())
+                if address.is_global:
+                    return str(address)
+        except (OSError, ValueError, UnicodeError):
+            continue
+    raise ValueError('无法自动识别公网 IPv4；请添加 --host 公网IPv4或域名后重试')
 
 
 def systemctl(*args):
@@ -491,14 +507,20 @@ def main(argv=None):
     parser.add_argument('--tls-cert'); parser.add_argument('--tls-key')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--retry-incomplete', action='store_true')
+    parser.add_argument('--update', action='store_true', help='仅更新已有安装，沿用地址、端口和密码')
     parser.add_argument('--credentials-stdin', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     args.new_password = args.old_password = ''
+    contexts = ExitStack()
     try:
         if install.platform.system() != 'Linux' or install.platform.machine() not in ('x86_64', 'amd64') or os.geteuid() != 0:
             raise ValueError('须在 Linux x86_64 使用 sudo 运行')
+        contexts.enter_context(install.deployment_lock())
+        install.require_no_incomplete_uninstall()
         version, _ = install.verify_payload(args.source)
         existing = any(p.exists() or p.is_symlink() for p in (install.ROOT, install.CONFIG, install.DATA)) or any(install.UNITS.glob('xiaojun-exchange-*'))
+        if args.update and (not existing or args.retry_incomplete):
+            raise ValueError('--update 只适用于完整的已有安装；首次安装请指定面板端口')
         if args.credentials_stdin:
             credentials = sys.stdin.buffer.read(8193)
             if len(credentials) > 8192 or credentials.count(b'\0') != 1:
@@ -519,9 +541,7 @@ def main(argv=None):
                     apply_password(args)
             return 0
         if not args.host:
-            if not sys.stdin.isatty():
-                raise ValueError('首次安装请加 --host 公网IPv4或域名，或在交互终端运行后输入地址')
-            args.host = input('首次安装，请输入服务器公网 IPv4 或完整域名：').strip()
+            args.host = discover_public_host()
         forwarded = ['--source', args.source, '--host', args.host, '--port', str(args.port if args.port is not None else 26483),
                      '--backend-port', str(args.backend_port if args.backend_port is not None else 18880)]
         for name in ('tls_cert', 'tls_key'):
@@ -540,6 +560,8 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         print(f'部署未完成：{exc}', file=sys.stderr)
         return 1
+    finally:
+        contexts.close()
 
 
 if __name__ == '__main__':

@@ -50,6 +50,7 @@ from exchange_app_base import (
     tk,
     ttk,
 )
+from exchange_strategy_factory import TradeSettingsSnapshot, create_strategy
 from input_validation import bounded_int, finite_float
 from exchange_order_recovery import exchange_operation_scope
 from exchange_auto_ladder_observer import AutoLadderMarketObserver
@@ -392,32 +393,8 @@ class ExchangeAppBatchMixin(object):
 
         try:
             trade_settings = self._collect_trade_mode_settings()
-            trade_account_type = str(trade_settings["trade_account_type"])
-            spot_rounds = int(trade_settings["spot_rounds"])
-            trade_mode = str(trade_settings["trade_mode"])
-            market_stop_mode = str(trade_settings.get("market_stop_mode", MARKET_STOP_MODE_DEFAULT))
-            premium_delta_value = trade_settings["premium_delta_value"]
-            premium_order_count = int(trade_settings["premium_order_count"])
-            premium_append_threshold_value = trade_settings["premium_append_threshold_value"]
-            premium_partial_fill = bool(trade_settings["premium_partial_fill"])
-            bnb_fee_stop_value = trade_settings["bnb_fee_stop_value"]
-            bnb_topup_amount_value = trade_settings["bnb_topup_amount_value"]
-            reprice_threshold_value = trade_settings["reprice_threshold_value"]
-            ladder_layout = str(trade_settings["ladder_layout"])
-            ladder_min_pool_notional_value = trade_settings["ladder_min_pool_notional_value"]
-            ladder_sell_premium_enabled = bool(trade_settings["ladder_sell_premium_enabled"])
-            ladder_sell_premium_value = trade_settings["ladder_sell_premium_value"]
-            futures_symbol = str(trade_settings["futures_symbol"])
-            futures_rounds = int(trade_settings["futures_rounds"])
-            futures_amount_value = trade_settings["futures_amount_value"]
-            futures_leverage = int(trade_settings["futures_leverage"])
-            futures_margin_type = str(trade_settings["futures_margin_type"])
-            futures_side = str(trade_settings["futures_side"])
-            earn_asset = str(trade_settings["earn_asset"])
-            earn_amount_value = trade_settings["earn_amount_value"]
-            earn_amount_all = bool(trade_settings.get("earn_amount_all"))
-            earn_auto_subscribe = bool(trade_settings.get("earn_auto_subscribe"))
-            earn_auto_subscribe_only = bool(trade_settings.get("earn_auto_subscribe_only"))
+            settings = TradeSettingsSnapshot.from_mapping(trade_settings)
+            bnb_topup_amount_value = settings.bnb_topup_amount_value
             withdraw_buffer = finite_float(self.withdraw_buffer_var.get(), "提现预留", maximum=None)
             min_delay = self._delay_var_value(self.min_delay_var, 1000, "\u6700\u5c0f")
             max_delay = self._delay_var_value(self.max_delay_var, 3000, "\u6700\u5927")
@@ -429,17 +406,17 @@ class ExchangeAppBatchMixin(object):
 
         spot_symbol = BinanceClient.normalize_trade_symbol(self.spot_symbol_var.get())
         market_bnb_stop_mode = (
-            trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
-            and trade_mode == TRADE_MODE_MARKET
-            and market_stop_mode == MARKET_STOP_MODE_BNB
+            settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
+            and settings.trade_mode == TRADE_MODE_MARKET
+            and settings.market_stop_mode == MARKET_STOP_MODE_BNB
         )
-        trade_symbol = futures_symbol if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES else spot_symbol
+        trade_symbol = settings.futures_symbol if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES else spot_symbol
         enable_withdraw = bool(self.enable_withdraw_var.get())
         withdraw_address = self.withdraw_addr_var.get().strip()
         withdraw_network = self.withdraw_net_var.get().strip()
         withdraw_coin = self.withdraw_coin_var.get().strip().upper()
 
-        if trade_account_type != TRADE_ACCOUNT_TYPE_EARN and enable_withdraw and (not withdraw_address or not withdraw_network or not withdraw_coin):
+        if settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN and enable_withdraw and (not withdraw_address or not withdraw_network or not withdraw_coin):
             messagebox.showerror("错误", "开启自动提现时，请填写 提现地址 / 网络 / 币种")
             return
 
@@ -456,51 +433,51 @@ class ExchangeAppBatchMixin(object):
                 request_gate=request_gate,
                 request_stop_event=runtime_stop_event,
             )
-            if trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
                 earn_product = client.find_simple_earn_flexible_product(
-                    earn_asset,
-                    None if earn_amount_all or earn_auto_subscribe_only else earn_amount_value,
+                    settings.earn_asset,
+                    None if settings.earn_amount_all or settings.earn_auto_subscribe_only else settings.earn_amount_value,
                 )
                 validated_earn_product_id = str(earn_product.get("productId") or "").strip()
             else:
                 quote_asset = self._ensure_trade_symbol_supported(
                     client,
-                    trade_account_type,
-                    trade_mode,
+                    settings.trade_account_type,
+                    settings.trade_mode,
                     spot_symbol,
-                    futures_symbol,
-                    spot_rounds,
+                    settings.futures_symbol,
+                    settings.spot_rounds,
                 )
-            if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and trade_mode in {
+            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and settings.trade_mode in {
                 TRADE_MODE_LIMIT,
                 TRADE_MODE_PREMIUM,
                 TRADE_MODE_LADDER,
                 TRADE_MODE_AUTO_LADDER,
             }:
                 premium_append_mode_enabled = (
-                    trade_mode == TRADE_MODE_PREMIUM
-                    and premium_order_count > 1
-                    and Decimal(str(premium_append_threshold_value or "0")) > 0
+                    settings.trade_mode == TRADE_MODE_PREMIUM
+                    and settings.premium_order_count > 1
+                    and Decimal(str(settings.premium_append_threshold_value or "0")) > 0
                 )
-                if (not premium_partial_fill) and premium_append_mode_enabled:
+                if (not settings.premium_partial_fill) and premium_append_mode_enabled:
                     effective_reprice_threshold = Decimal("0")
-                elif reprice_threshold_value > 0:
+                elif settings.reprice_threshold_value > 0:
                     effective_reprice_threshold = client.normalize_price_delta(
                         spot_symbol,
-                        reprice_threshold_value,
+                        settings.reprice_threshold_value,
                         min_one_tick=True,
                     )
                 else:
                     effective_reprice_threshold = Decimal("0")
-            if trade_account_type != TRADE_ACCOUNT_TYPE_EARN:
+            if settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN:
                 self._assert_account_cleanup_finished(client, key)
         except Exception as e:
             self._close_binance_client_instance(client)
             messagebox.showerror("错误", "Binance 连接初始化失败: %s" % e)
             return
         required_quote_amount = None
-        if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and futures_amount_value is not None and futures_leverage > 0:
-            required_quote_amount = futures_amount_value / Decimal(str(futures_leverage))
+        if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and settings.futures_amount_value is not None and settings.futures_leverage > 0:
+            required_quote_amount = settings.futures_amount_value / Decimal(str(settings.futures_leverage))
         self._replace_current_binance_client(client)
 
         logger.info("交易所单账号链路：%s", self._exchange_proxy_route_text())
@@ -519,15 +496,15 @@ class ExchangeAppBatchMixin(object):
         self._set_combo_states_for_run(True)
         self.status_var.set("状态：单账号运行中...")
         self.progress["value"] = 0
-        if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
-            total_steps = max(futures_rounds, 1)
-        elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+        if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
+            total_steps = max(settings.futures_rounds, 1)
+        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
             total_steps = 1
         else:
             total_steps = (
                 1
                 if market_bnb_stop_mode
-                else (max(spot_rounds, 1) if trade_mode in {TRADE_MODE_MARKET, TRADE_MODE_CONVERT} else 1)
+                else (max(settings.spot_rounds, 1) if settings.trade_mode in {TRADE_MODE_MARKET, TRADE_MODE_CONVERT} else 1)
             )
         self.progress["maximum"] = total_steps
 
@@ -540,12 +517,12 @@ class ExchangeAppBatchMixin(object):
             if amount > 0:
                 self.record_withdraw(idx, api_key, address, amount)
 
-        if trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+        if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
             def earn_worker():
                 failure_text = ""
                 try:
-                    asset_u = str(earn_asset or "").strip().upper()
-                    action_text = "开启自动申购" if earn_auto_subscribe_only else "理财存入"
+                    asset_u = str(settings.earn_asset or "").strip().upper()
+                    action_text = "开启自动申购" if settings.earn_auto_subscribe_only else "理财存入"
                     if not self._wait_batch_random_delay(
                         self.stop_event,
                         min_delay,
@@ -554,7 +531,7 @@ class ExchangeAppBatchMixin(object):
                     ):
                         return
                     product_id = validated_earn_product_id
-                    if earn_auto_subscribe_only:
+                    if settings.earn_auto_subscribe_only:
                         self._dispatch_ui(lambda: self.status_var.set(f"状态：开启 {asset_u} 自动申购..."))
                         client.set_simple_earn_flexible_auto_subscribe(product_id, True)
                         logger.info("单账号已开启活期理财自动申购：资产=%s，productId=%s", asset_u, product_id)
@@ -564,17 +541,17 @@ class ExchangeAppBatchMixin(object):
                         amount_dec = self._resolve_earn_subscribe_amount(
                             client,
                             asset_u,
-                            earn_amount_value,
-                            earn_amount_all,
+                            settings.earn_amount_value,
+                            settings.earn_amount_all,
                         )
-                        if earn_amount_all or not product_id:
+                        if settings.earn_amount_all or not product_id:
                             earn_product = client.find_simple_earn_flexible_product(asset_u, amount_dec)
                             product_id = str(earn_product.get("productId") or "").strip()
                         result = client.subscribe_simple_earn_flexible_product(
                             product_id,
                             amount_dec,
                             source_account="SPOT",
-                            auto_subscribe=earn_auto_subscribe,
+                            auto_subscribe=settings.earn_auto_subscribe,
                         )
                         amount_text = self._format_amount(amount_dec)
                         purchase_id = str((result or {}).get("purchaseId") or "").strip() if isinstance(result, dict) else ""
@@ -582,7 +559,7 @@ class ExchangeAppBatchMixin(object):
                             "单账号活期理财存入已提交：资产=%s，数量=%s，自动申购=%s，productId=%s，purchaseId=%s",
                             asset_u,
                             amount_text,
-                            "开启" if earn_auto_subscribe else "关闭",
+                            "开启" if settings.earn_auto_subscribe else "关闭",
                             product_id,
                             purchase_id or "--",
                         )
@@ -603,9 +580,9 @@ class ExchangeAppBatchMixin(object):
             self.worker_thread = self._start_managed_thread(earn_worker, name="exchange-single-earn-subscribe")
             return
 
-        strategy = Strategy(
+        strategy = create_strategy(
+            Strategy, settings,
             client=client,
-            spot_rounds=spot_rounds,
             withdraw_coin=withdraw_coin,
             withdraw_address=withdraw_address,
             withdraw_network=withdraw_network,
@@ -614,27 +591,8 @@ class ExchangeAppBatchMixin(object):
             sleep_fn=sleep_fn,
             enable_withdraw=enable_withdraw,
             withdraw_callback=withdraw_callback,
-            trade_account_type=trade_account_type,
-            trade_mode=trade_mode,
-            market_stop_mode=market_stop_mode,
-            premium_delta=premium_delta_value,
-            premium_order_count=premium_order_count,
-            premium_append_threshold=premium_append_threshold_value,
-            premium_partial_fill=premium_partial_fill,
-            bnb_fee_stop_value=bnb_fee_stop_value,
             bnb_topup_amount=bnb_topup_amount_value,
-            reprice_threshold_amount=reprice_threshold_value,
-            ladder_layout=ladder_layout,
-            ladder_min_pool_notional=ladder_min_pool_notional_value,
-            ladder_sell_premium_enabled=ladder_sell_premium_enabled,
-            ladder_sell_premium=ladder_sell_premium_value,
-            auto_ladder_settings=self.auto_ladder_settings_store if trade_mode == TRADE_MODE_AUTO_LADDER else None,
-            futures_symbol=futures_symbol,
-            futures_rounds=futures_rounds,
-            futures_amount=futures_amount_value,
-            futures_leverage=futures_leverage,
-            futures_margin_type=futures_margin_type,
-            futures_side=futures_side,
+            auto_ladder_settings=self.auto_ladder_settings_store if settings.trade_mode == TRADE_MODE_AUTO_LADDER else None,
             operation_journal=self.exchange_operation_journal,
             operation_scope=self._exchange_operation_scope(key),
             cleanup_callback=getattr(self, "_record_strategy_cleanup", None),
@@ -652,11 +610,11 @@ class ExchangeAppBatchMixin(object):
             completion_status = ""
             try:
                 zero_round_spot_conversion = (
-                    trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
+                    settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
                     and not market_bnb_stop_mode
-                    and spot_rounds == 0
+                    and settings.spot_rounds == 0
                 )
-                if zero_round_spot_conversion and trade_mode == TRADE_MODE_MARKET:
+                if zero_round_spot_conversion and settings.trade_mode == TRADE_MODE_MARKET:
                     wait_asset = client.resolve_spot_market_conversion(spot_symbol)["fromAsset"]
                 elif zero_round_spot_conversion:
                     wait_asset = BinanceClient.get_spot_base_asset(spot_symbol)
@@ -667,98 +625,98 @@ class ExchangeAppBatchMixin(object):
                     self.stop_event,
                     client=client,
                     symbol=trade_symbol,
-                    trade_account_type=trade_account_type,
-                    trade_mode=trade_mode,
+                    trade_account_type=settings.trade_account_type,
+                    trade_mode=settings.trade_mode,
                     required_quote_amount=required_quote_amount,
                     spot_base_to_quote_only=zero_round_spot_conversion,
                 ):
-                    if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
+                    if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
                         logger.info("交易对任一方余额检测未通过，任务结束")
                     else:
                         logger.info("%s 检测未通过，任务结束", wait_asset)
                     return
 
-                if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
+                if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
                     logger.info(
                         "开始执行合约策略：%s，方向=%s，轮次=%d，下单金额=%s，杠杆=%s，保证金模式=%s",
-                        futures_symbol,
-                        futures_side,
-                        futures_rounds,
-                        futures_amount_value,
-                        futures_leverage,
-                        futures_margin_type,
+                        settings.futures_symbol,
+                        settings.futures_side,
+                        settings.futures_rounds,
+                        settings.futures_amount_value,
+                        settings.futures_leverage,
+                        settings.futures_margin_type,
                     )
-                elif trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not market_bnb_stop_mode and spot_rounds == 0:
+                elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not market_bnb_stop_mode and settings.spot_rounds == 0:
                     logger.info("开始执行策略：0轮现货兑换，交易对=%s", spot_symbol)
-                elif trade_mode == TRADE_MODE_MARKET:
+                elif settings.trade_mode == TRADE_MODE_MARKET:
                     if market_bnb_stop_mode:
                         logger.info(
                             "开始执行策略：市价按剩余BNB停止，停止值=%s BNB，预买BNB金额=%s",
-                            BinanceClient._format_decimal(bnb_fee_stop_value),
+                            BinanceClient._format_decimal(settings.bnb_fee_stop_value),
                             bnb_topup_amount_value,
                         )
                     else:
-                        logger.info("开始执行策略：市价 %d 轮，预买BNB金额=%s", spot_rounds, bnb_topup_amount_value)
-                elif trade_mode == TRADE_MODE_CONVERT:
-                    logger.info("开始执行策略：闪兑 %d 轮，交易对=%s", spot_rounds, spot_symbol)
-                elif trade_mode == TRADE_MODE_LIMIT:
+                        logger.info("开始执行策略：市价 %d 轮，预买BNB金额=%s", settings.spot_rounds, bnb_topup_amount_value)
+                elif settings.trade_mode == TRADE_MODE_CONVERT:
+                    logger.info("开始执行策略：闪兑 %d 轮，交易对=%s", settings.spot_rounds, spot_symbol)
+                elif settings.trade_mode == TRADE_MODE_LIMIT:
                     logger.info(
                         "开始执行策略：挂单模式，预买BNB金额=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
                         bnb_topup_amount_value,
-                        bnb_fee_stop_value,
+                        settings.bnb_fee_stop_value,
                         BinanceClient._format_decimal(effective_reprice_threshold or Decimal("0")),
                         quote_asset,
                     )
-                elif trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER}:
+                elif settings.trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER}:
                     logger.info(
                         "开始执行策略：分仓挂单，档位模式=%s，最小分仓成交额=%s %s，预买BNB金额=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
-                        ladder_layout,
-                        BinanceClient._format_decimal(ladder_min_pool_notional_value),
+                        settings.ladder_layout,
+                        BinanceClient._format_decimal(settings.ladder_min_pool_notional_value),
                         quote_asset,
                         bnb_topup_amount_value,
-                        bnb_fee_stop_value,
+                        settings.bnb_fee_stop_value,
                         BinanceClient._format_decimal(effective_reprice_threshold or Decimal("0")),
                         quote_asset,
                     )
                 else:
                     premium_append_mode_enabled = (
-                        premium_order_count > 1 and Decimal(str(premium_append_threshold_value or "0")) > 0
+                        settings.premium_order_count > 1 and Decimal(str(settings.premium_append_threshold_value or "0")) > 0
                     )
                     premium_append_log_text = Decimal("0")
-                    if (not premium_partial_fill) and premium_append_mode_enabled:
+                    if (not settings.premium_partial_fill) and premium_append_mode_enabled:
                         premium_append_log_text = client.normalize_price_delta(
                             spot_symbol,
-                            premium_append_threshold_value,
+                            settings.premium_append_threshold_value,
                             min_one_tick=True,
                         )
                     logger.info(
                         "开始执行策略：溢价单模式，预买BNB金额=%s，溢价=%s %s，笔数=%s，追加挂单=%s %s，部分成交循环=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
                         bnb_topup_amount_value,
-                        premium_delta_value,
+                        settings.premium_delta_value,
                         quote_asset,
-                        premium_order_count,
+                        settings.premium_order_count,
                         BinanceClient._format_decimal(premium_append_log_text),
                         quote_asset,
-                        "开" if premium_partial_fill else "关",
-                        bnb_fee_stop_value,
+                        "开" if settings.premium_partial_fill else "关",
+                        settings.bnb_fee_stop_value,
                         BinanceClient._format_decimal(effective_reprice_threshold or Decimal("0")),
                         quote_asset,
                     )
                 strategy_result, trade_stats_text = self._run_strategy_with_spot_statistics(
                     strategy, client, self.stop_event, progress_cb,
-                    trade_account_type=trade_account_type,
-                    trade_mode=trade_mode,
+                    trade_account_type=settings.trade_account_type,
+                    trade_mode=settings.trade_mode,
                     zero_round_spot_conversion=zero_round_spot_conversion,
                     spot_symbol=spot_symbol,
                     quote_asset=quote_asset,
                 )
                 result = strategy_result if isinstance(strategy_result, dict) else {}
                 failure_text = self._strategy_failure_text(result, stopped=self.stop_event.is_set(), trade_stats_text=trade_stats_text)
-                if not failure_text and trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not self.stop_event.is_set():
+                if not failure_text and settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not self.stop_event.is_set():
                     completion_status, _ = self._format_batch_strategy_completion_status(
                         float(result.get("withdraw_amount") or 0), withdraw_coin,
                         enable_withdraw=enable_withdraw, strategy_result=result,
-                        completion_text=self._spot_strategy_completion_text(trade_mode, spot_rounds, result),
+                        completion_text=self._spot_strategy_completion_text(settings.trade_mode, settings.spot_rounds, result),
                         trade_stats_text=trade_stats_text,
                     )
             except Exception as e:
@@ -2901,50 +2859,11 @@ class ExchangeAppBatchMixin(object):
         )
         withdraw_coin = self.withdraw_coin_var.get().strip().upper()
         if trade_settings:
-            trade_account_type = str(trade_settings["trade_account_type"])
-            spot_rounds = int(trade_settings["spot_rounds"])
-            trade_mode = str(trade_settings["trade_mode"])
-            market_stop_mode = str(trade_settings.get("market_stop_mode", MARKET_STOP_MODE_DEFAULT))
+            settings = TradeSettingsSnapshot.from_mapping(trade_settings)
             market_stagger_enabled = bool(trade_settings.get("market_stagger_enabled", MARKET_STAGGER_ENABLED_DEFAULT))
-            premium_delta_value = trade_settings["premium_delta_value"]
-            premium_order_count = int(trade_settings["premium_order_count"])
-            premium_append_threshold_value = trade_settings["premium_append_threshold_value"]
-            premium_partial_fill = bool(trade_settings["premium_partial_fill"])
-            bnb_fee_stop_value = trade_settings["bnb_fee_stop_value"]
-            bnb_topup_amount_value = trade_settings["bnb_topup_amount_value"]
-            reprice_threshold_value = trade_settings["reprice_threshold_value"]
-            ladder_layout = str(trade_settings["ladder_layout"])
-            ladder_min_pool_notional_value = trade_settings["ladder_min_pool_notional_value"]
-            ladder_sell_premium_enabled = bool(trade_settings["ladder_sell_premium_enabled"])
-            ladder_sell_premium_value = trade_settings["ladder_sell_premium_value"]
-            futures_symbol = str(trade_settings["futures_symbol"])
-            futures_rounds = int(trade_settings["futures_rounds"])
-            futures_amount_value = trade_settings["futures_amount_value"]
-            futures_leverage = int(trade_settings["futures_leverage"])
-            futures_margin_type = str(trade_settings["futures_margin_type"])
-            futures_side = str(trade_settings["futures_side"])
-            earn_asset = str(trade_settings["earn_asset"])
-            earn_amount_value = trade_settings["earn_amount_value"]
-            earn_amount_all = bool(trade_settings.get("earn_amount_all"))
-            earn_auto_subscribe = bool(trade_settings.get("earn_auto_subscribe"))
-            earn_auto_subscribe_only = bool(trade_settings.get("earn_auto_subscribe_only"))
         else:
-            trade_account_type = TRADE_ACCOUNT_TYPE_SPOT
             spot_rounds = max(1, int(self.spot_rounds_var.get() or SPOT_ROUNDS_DEFAULT))
-            trade_mode = TRADE_MODE_MARKET
-            market_stop_mode = MARKET_STOP_MODE_DEFAULT
             market_stagger_enabled = MARKET_STAGGER_ENABLED_DEFAULT
-            premium_delta_value = None
-            premium_order_count = PREMIUM_ORDER_COUNT_DEFAULT
-            premium_append_threshold_value = Decimal(PREMIUM_APPEND_THRESHOLD_DEFAULT)
-            premium_partial_fill = False
-            bnb_fee_stop_value = None
-            bnb_topup_amount_value = Decimal("0")
-            reprice_threshold_value = Decimal(REPRICE_THRESHOLD_DEFAULT)
-            ladder_layout = LADDER_LAYOUT_DEFAULT
-            ladder_min_pool_notional_value = Decimal(LADDER_MIN_POOL_NOTIONAL_DEFAULT)
-            ladder_sell_premium_enabled = LADDER_SELL_PREMIUM_ENABLED_DEFAULT
-            ladder_sell_premium_value = Decimal(LADDER_SELL_PREMIUM_DEFAULT)
             futures_symbol = BinanceClient.normalize_trade_symbol(self.futures_symbol_var.get())
             try:
                 futures_rounds = max(1, int(self.futures_rounds_var.get() or FUTURES_ROUNDS_DEFAULT))
@@ -2960,21 +2879,45 @@ class ExchangeAppBatchMixin(object):
                 futures_leverage = FUTURES_LEVERAGE_DEFAULT
             futures_margin_type = self._normalize_futures_margin_type(self.futures_margin_type_var.get())
             futures_side = str(self.futures_side_var.get() or FUTURES_SIDE_DEFAULT).strip()
-            earn_asset = ""
-            earn_amount_value = None
-            earn_amount_all = False
-            earn_auto_subscribe = False
-            earn_auto_subscribe_only = False
+            settings = TradeSettingsSnapshot(
+                trade_account_type=TRADE_ACCOUNT_TYPE_SPOT,
+                spot_rounds=spot_rounds,
+                trade_mode=TRADE_MODE_MARKET,
+                market_stop_mode=MARKET_STOP_MODE_DEFAULT,
+                premium_delta_value=None,
+                premium_order_count=PREMIUM_ORDER_COUNT_DEFAULT,
+                premium_append_threshold_value=Decimal(PREMIUM_APPEND_THRESHOLD_DEFAULT),
+                premium_partial_fill=False,
+                bnb_fee_stop_value=None,
+                bnb_topup_amount_value=Decimal("0"),
+                reprice_threshold_value=Decimal(REPRICE_THRESHOLD_DEFAULT),
+                ladder_layout=LADDER_LAYOUT_DEFAULT,
+                ladder_min_pool_notional_value=Decimal(LADDER_MIN_POOL_NOTIONAL_DEFAULT),
+                ladder_sell_premium_enabled=LADDER_SELL_PREMIUM_ENABLED_DEFAULT,
+                ladder_sell_premium_value=Decimal(LADDER_SELL_PREMIUM_DEFAULT),
+                futures_symbol=futures_symbol,
+                futures_rounds=futures_rounds,
+                futures_amount_value=futures_amount_value,
+                futures_leverage=futures_leverage,
+                futures_margin_type=futures_margin_type,
+                futures_side=futures_side,
+                earn_asset="",
+                earn_amount_value=None,
+                earn_amount_all=False,
+                earn_auto_subscribe=False,
+                earn_auto_subscribe_only=False,
+            )
+        bnb_topup_amount_value = settings.bnb_topup_amount_value
 
         market_bnb_stop_mode = (
-            trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
-            and trade_mode == TRADE_MODE_MARKET
-            and market_stop_mode == MARKET_STOP_MODE_BNB
+            settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
+            and settings.trade_mode == TRADE_MODE_MARKET
+            and settings.market_stop_mode == MARKET_STOP_MODE_BNB
         )
 
         use_shared_rate_limit_gate = bool(
             trade_settings
-            and self._uses_shared_rate_limit_gate(trade_account_type, trade_mode)
+            and self._uses_shared_rate_limit_gate(settings.trade_account_type, settings.trade_mode)
         )
         try:
             rate_limit_wait_seconds = (
@@ -2986,10 +2929,10 @@ class ExchangeAppBatchMixin(object):
 
         configured_bnb_topup_amount_value = Decimal(str(bnb_topup_amount_value or "0"))
         show_bnb_topup_option = self._batch_supports_bnb_topup(
-            trade_account_type,
-            trade_mode,
-            spot_rounds,
-            market_stop_mode,
+            settings.trade_account_type,
+            settings.trade_mode,
+            settings.spot_rounds,
+            settings.market_stop_mode,
         )
         enable_bnb_topup = (
             bool(batch_enable_bnb_topup_override)
@@ -3000,15 +2943,15 @@ class ExchangeAppBatchMixin(object):
         if require_confirm and not batch_total_asset_only and not batch_collect_bnb_mode:
             confirmed, batch_enable_withdraw, batch_enable_bnb_topup = self._show_batch_execute_confirm_dialog(
                 account_count=len(selected),
-                trade_account_type=trade_account_type,
-                trade_mode=trade_mode,
+                trade_account_type=settings.trade_account_type,
+                trade_mode=settings.trade_mode,
                 spot_symbol=spot_symbol,
-                spot_rounds=spot_rounds,
-                market_stop_mode=market_stop_mode,
+                spot_rounds=settings.spot_rounds,
+                market_stop_mode=settings.market_stop_mode,
                 market_stagger_enabled=market_stagger_enabled,
-                bnb_fee_stop_value=bnb_fee_stop_value,
-                futures_symbol=futures_symbol,
-                futures_rounds=futures_rounds,
+                bnb_fee_stop_value=settings.bnb_fee_stop_value,
+                futures_symbol=settings.futures_symbol,
+                futures_rounds=settings.futures_rounds,
                 min_delay=min_delay,
                 max_delay=max_delay,
                 withdraw_coin=withdraw_coin,
@@ -3020,13 +2963,13 @@ class ExchangeAppBatchMixin(object):
                 bnb_topup_account_count=sum(
                     1 for acc in selected if self._account_bnb_topup_enabled(acc)
                 ),
-                ladder_layout=ladder_layout,
-                ladder_min_pool_notional=ladder_min_pool_notional_value,
-                earn_asset=earn_asset,
-                earn_amount=earn_amount_value,
-                earn_amount_all=earn_amount_all,
-                earn_auto_subscribe=earn_auto_subscribe,
-                earn_auto_subscribe_only=earn_auto_subscribe_only,
+                ladder_layout=settings.ladder_layout,
+                ladder_min_pool_notional=settings.ladder_min_pool_notional_value,
+                earn_asset=settings.earn_asset,
+                earn_amount=settings.earn_amount_value,
+                earn_amount_all=settings.earn_amount_all,
+                earn_auto_subscribe=settings.earn_auto_subscribe,
+                earn_auto_subscribe_only=settings.earn_auto_subscribe_only,
             )
             if not confirmed:
                 return
@@ -3060,14 +3003,14 @@ class ExchangeAppBatchMixin(object):
             batch_action_label = "查询全部总资产"
         elif batch_collect_bnb_mode:
             batch_action_label = "归集BNB并提现"
-        elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-            batch_action_label = "开启自动申购" if earn_auto_subscribe_only else "理财存入"
+        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+            batch_action_label = "开启自动申购" if settings.earn_auto_subscribe_only else "理财存入"
         else:
             batch_action_label = "批量执行"
-        if trade_account_type == TRADE_ACCOUNT_TYPE_EARN and not batch_total_asset_only and not batch_collect_bnb_mode:
+        if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN and not batch_total_asset_only and not batch_collect_bnb_mode:
             batch_summary_runner = (
                 "batch_enable_flexible_earn_auto_subscribe"
-                if earn_auto_subscribe_only
+                if settings.earn_auto_subscribe_only
                 else "batch_subscribe_flexible_earn"
             )
         else:
@@ -3098,7 +3041,7 @@ class ExchangeAppBatchMixin(object):
                         if (
                             not batch_total_asset_only
                             and not batch_collect_bnb_mode
-                            and trade_account_type != TRADE_ACCOUNT_TYPE_EARN
+                            and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN
                         )
                         else None
                     ),
@@ -3107,7 +3050,7 @@ class ExchangeAppBatchMixin(object):
                         if (
                             not batch_total_asset_only
                             and not batch_collect_bnb_mode
-                            and trade_account_type != TRADE_ACCOUNT_TYPE_EARN
+                            and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN
                             and show_bnb_topup_option
                         )
                         else None
@@ -3137,7 +3080,7 @@ class ExchangeAppBatchMixin(object):
         worker_count = min(max_threads, total_accounts)
 
         if preflight_required:
-            if trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
                 self.status_var.set("状态：初始化连接/校验理财产品中...")
             else:
                 self.status_var.set("状态：初始化连接/校验交易对中...")
@@ -3145,8 +3088,8 @@ class ExchangeAppBatchMixin(object):
             self.status_var.set(f"状态：查询全部总资产中 (并发 {worker_count} 线程)...")
         elif batch_collect_bnb_mode:
             self.status_var.set(f"状态：归集BNB并提现中 (并发 {worker_count} 线程)...")
-        elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-            action_text = "开启自动申购" if earn_auto_subscribe_only else "理财存入"
+        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+            action_text = "开启自动申购" if settings.earn_auto_subscribe_only else "理财存入"
             self.status_var.set(f"状态：{action_text}中 (并发 {worker_count} 线程)...")
         else:
             self.status_var.set(f"状态：批量执行中 (并发 {worker_count} 线程)...")
@@ -3158,10 +3101,10 @@ class ExchangeAppBatchMixin(object):
             enabled=market_stagger_enabled,
             account_count=total_accounts,
             max_threads=worker_count,
-            trade_account_type=trade_account_type,
-            trade_mode=trade_mode,
-            spot_rounds=spot_rounds,
-            market_stop_mode=market_stop_mode,
+            trade_account_type=settings.trade_account_type,
+            trade_mode=settings.trade_mode,
+            spot_rounds=settings.spot_rounds,
+            market_stop_mode=settings.market_stop_mode,
         )
         market_stagger_coordinator = (
             MarketStaggerCoordinator(range(1, worker_count + 1))
@@ -3246,20 +3189,20 @@ class ExchangeAppBatchMixin(object):
                         request_gate=batch_request_gate,
                         request_stop_event=combined_stop,
                     )
-                    trade_symbol = futures_symbol if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES else spot_symbol
+                    trade_symbol = settings.futures_symbol if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES else spot_symbol
                     quote_asset = str(validated_quote_asset or "").strip().upper()
-                    if (not batch_total_asset_only) and trade_account_type != TRADE_ACCOUNT_TYPE_EARN and (not quote_asset):
+                    if (not batch_total_asset_only) and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN and (not quote_asset):
                         quote_asset = self._ensure_trade_symbol_supported(
                             client,
-                            trade_account_type,
-                            trade_mode,
+                            settings.trade_account_type,
+                            settings.trade_mode,
                             spot_symbol,
-                            futures_symbol,
-                            spot_rounds,
+                            settings.futures_symbol,
+                            settings.spot_rounds,
                         )
                     required_quote_amount = None
-                    if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and futures_amount_value is not None and futures_leverage > 0:
-                        required_quote_amount = futures_amount_value / Decimal(str(futures_leverage))
+                    if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and settings.futures_amount_value is not None and settings.futures_leverage > 0:
+                        required_quote_amount = settings.futures_amount_value / Decimal(str(settings.futures_leverage))
 
                     # 1) 只查询总资产
                     if batch_total_asset_only:
@@ -3474,14 +3417,14 @@ class ExchangeAppBatchMixin(object):
                             op_success = False
 
                     # 3) 活期理财存入 / 自动申购开关
-                    elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-                        asset_u = str(earn_asset or "").strip().upper()
+                    elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+                        asset_u = str(settings.earn_asset or "").strip().upper()
                         product_id = str(validated_earn_product_id or "").strip()
                         if not product_id:
                             set_status(f"查询{asset_u}理财...")
                             product = client.find_simple_earn_flexible_product(
                                 asset_u,
-                                None if earn_auto_subscribe_only else earn_amount_value,
+                                None if settings.earn_auto_subscribe_only else settings.earn_amount_value,
                             )
                             product_id = str(product.get("productId") or "").strip()
                         if combined_stop.is_set():
@@ -3494,7 +3437,7 @@ class ExchangeAppBatchMixin(object):
                             max_delay,
                             log_prefix=(
                                 f"账号 #{idx} 开启自动申购前"
-                                if earn_auto_subscribe_only
+                                if settings.earn_auto_subscribe_only
                                 else f"账号 #{idx} 理财存入前"
                             ),
                         )
@@ -3502,7 +3445,7 @@ class ExchangeAppBatchMixin(object):
                             finish_current_now("已停止", success=False)
                             continue
 
-                        if earn_auto_subscribe_only:
+                        if settings.earn_auto_subscribe_only:
                             set_status(f"开启 {asset_u} 自动申购...")
                             client.set_simple_earn_flexible_auto_subscribe(product_id, True)
                             self._record_batch_count_metric(acc, "auto_enabled_by_account", 1)
@@ -3518,10 +3461,10 @@ class ExchangeAppBatchMixin(object):
                             amount_dec = self._resolve_earn_subscribe_amount(
                                 client,
                                 asset_u,
-                                earn_amount_value,
-                                earn_amount_all,
+                                settings.earn_amount_value,
+                                settings.earn_amount_all,
                             )
-                            if earn_amount_all:
+                            if settings.earn_amount_all:
                                 set_status(f"查询{asset_u}理财...")
                                 product = client.find_simple_earn_flexible_product(asset_u, amount_dec)
                                 product_id = str(product.get("productId") or "").strip()
@@ -3530,7 +3473,7 @@ class ExchangeAppBatchMixin(object):
                                 product_id,
                                 amount_dec,
                                 source_account="SPOT",
-                                auto_subscribe=earn_auto_subscribe,
+                                auto_subscribe=settings.earn_auto_subscribe,
                             )
                             amount_text = self._format_amount(amount_dec)
                             purchase_id = str((result or {}).get("purchaseId") or "").strip() if isinstance(result, dict) else ""
@@ -3540,7 +3483,7 @@ class ExchangeAppBatchMixin(object):
                                 idx,
                                 asset_u,
                                 amount_text,
-                                "开启" if earn_auto_subscribe else "关闭",
+                                "开启" if settings.earn_auto_subscribe else "关闭",
                                 product_id,
                                 purchase_id or "--",
                             )
@@ -3550,11 +3493,11 @@ class ExchangeAppBatchMixin(object):
                     # 4) 原批量现货/合约策略
                     else:
                         zero_round_spot_conversion = (
-                            trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
+                            settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT
                             and not market_bnb_stop_mode
-                            and spot_rounds == 0
+                            and settings.spot_rounds == 0
                         )
-                        if zero_round_spot_conversion and trade_mode == TRADE_MODE_MARKET:
+                        if zero_round_spot_conversion and settings.trade_mode == TRADE_MODE_MARKET:
                             base_asset = client.resolve_spot_market_conversion(spot_symbol)["fromAsset"]
                         elif zero_round_spot_conversion:
                             base_asset = BinanceClient.get_spot_base_asset(spot_symbol)
@@ -3563,7 +3506,7 @@ class ExchangeAppBatchMixin(object):
                         wait_asset = base_asset if zero_round_spot_conversion else quote_asset
                         if zero_round_spot_conversion:
                             set_status(f"检测{base_asset}/{quote_asset} 任一方余额...")
-                        elif trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
+                        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
                             set_status("检测交易对任一方余额...")
                         else:
                             set_status(f"检测 {quote_asset} 到账...")
@@ -3573,13 +3516,13 @@ class ExchangeAppBatchMixin(object):
                                 combined_stop,
                                 client=client,
                                 symbol=trade_symbol,
-                                trade_account_type=trade_account_type,
-                                trade_mode=trade_mode,
+                                trade_account_type=settings.trade_account_type,
+                                trade_mode=settings.trade_mode,
                                 required_quote_amount=required_quote_amount,
                                 spot_base_to_quote_only=zero_round_spot_conversion,
                             )
                         except Exception as e:
-                            if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and "合约有问题" in str(e):
+                            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and "合约有问题" in str(e):
                                 logger.error("账号 #%d 合约交易前检查失败: %s", idx, e)
                                 set_status(self._exchange_error_status_text("合约有问题", e, fallback="合约有问题"))
                                 finish_current_now(success=False)
@@ -3590,7 +3533,7 @@ class ExchangeAppBatchMixin(object):
                                 logger.info(f"账号 #{idx} 已请求停止")
                                 finish_current_now("已停止", success=False)
                             else:
-                                if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
+                                if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT:
                                     logger.info(f"账号 #{idx} 交易对任一方余额检测超时，跳过")
                                     set_status(self._exchange_failed_status_text("无交易对可用余额"))
                                 else:
@@ -3600,36 +3543,36 @@ class ExchangeAppBatchMixin(object):
                             continue
 
                         set_status("策略执行中...")
-                        if trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
+                        if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES:
                             logger.info(
                                 "账号 #%d 开始执行合约策略：%s，方向=%s，轮次=%d，下单金额=%s，杠杆=%s，保证金模式=%s",
                                 idx,
-                                futures_symbol,
-                                futures_side,
-                                futures_rounds,
-                                futures_amount_value,
-                                futures_leverage,
-                                futures_margin_type,
+                                settings.futures_symbol,
+                                settings.futures_side,
+                                settings.futures_rounds,
+                                settings.futures_amount_value,
+                                settings.futures_leverage,
+                                settings.futures_margin_type,
                             )
-                        elif trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not market_bnb_stop_mode and spot_rounds == 0:
+                        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and not market_bnb_stop_mode and settings.spot_rounds == 0:
                             logger.info("账号 #%d 开始执行0轮现货兑换，交易对=%s", idx, spot_symbol)
-                        elif trade_mode == TRADE_MODE_MARKET:
+                        elif settings.trade_mode == TRADE_MODE_MARKET:
                             if market_bnb_stop_mode:
                                 logger.info(
                                     "账号 #%d 开始执行市价策略：按剩余BNB停止，停止值=%s BNB，预买BNB金额=%s",
                                     idx,
-                                    BinanceClient._format_decimal(bnb_fee_stop_value),
+                                    BinanceClient._format_decimal(settings.bnb_fee_stop_value),
                                     account_bnb_topup_amount_value,
                                 )
                             else:
-                                logger.info("账号 #%d 开始执行市价策略：%d 轮，预买BNB金额=%s", idx, spot_rounds, account_bnb_topup_amount_value)
-                        elif trade_mode == TRADE_MODE_CONVERT:
-                            logger.info("账号 #%d 开始执行闪兑策略：%d 轮，交易对=%s", idx, spot_rounds, spot_symbol)
-                        elif trade_mode == TRADE_MODE_LIMIT:
-                            if reprice_threshold_value > 0:
+                                logger.info("账号 #%d 开始执行市价策略：%d 轮，预买BNB金额=%s", idx, settings.spot_rounds, account_bnb_topup_amount_value)
+                        elif settings.trade_mode == TRADE_MODE_CONVERT:
+                            logger.info("账号 #%d 开始执行闪兑策略：%d 轮，交易对=%s", idx, settings.spot_rounds, spot_symbol)
+                        elif settings.trade_mode == TRADE_MODE_LIMIT:
+                            if settings.reprice_threshold_value > 0:
                                 effective_reprice_threshold = client.normalize_price_delta(
                                     spot_symbol,
-                                    reprice_threshold_value,
+                                    settings.reprice_threshold_value,
                                     min_one_tick=True,
                                 )
                             else:
@@ -3638,15 +3581,15 @@ class ExchangeAppBatchMixin(object):
                                 "账号 #%d 开始执行挂单策略：预买BNB金额=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
                                 idx,
                                 account_bnb_topup_amount_value,
-                                bnb_fee_stop_value,
+                                settings.bnb_fee_stop_value,
                                 BinanceClient._format_decimal(effective_reprice_threshold),
                                 quote_asset,
                             )
-                        elif trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER}:
-                            if reprice_threshold_value > 0:
+                        elif settings.trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER}:
+                            if settings.reprice_threshold_value > 0:
                                 effective_reprice_threshold = client.normalize_price_delta(
                                     spot_symbol,
-                                    reprice_threshold_value,
+                                    settings.reprice_threshold_value,
                                     min_one_tick=True,
                                 )
                             else:
@@ -3654,46 +3597,46 @@ class ExchangeAppBatchMixin(object):
                             logger.info(
                                 "账号 #%d 开始执行分仓挂单策略：档位模式=%s，最小分仓成交额=%s %s，预买BNB金额=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
                                 idx,
-                                ladder_layout,
-                                BinanceClient._format_decimal(ladder_min_pool_notional_value),
+                                settings.ladder_layout,
+                                BinanceClient._format_decimal(settings.ladder_min_pool_notional_value),
                                 quote_asset,
                                 account_bnb_topup_amount_value,
-                                bnb_fee_stop_value,
+                                settings.bnb_fee_stop_value,
                                 BinanceClient._format_decimal(effective_reprice_threshold),
                                 quote_asset,
                             )
                         else:
                             premium_append_mode_enabled = (
-                                premium_order_count > 1 and Decimal(str(premium_append_threshold_value or "0")) > 0
+                                settings.premium_order_count > 1 and Decimal(str(settings.premium_append_threshold_value or "0")) > 0
                             )
-                            if (not premium_partial_fill) and premium_append_mode_enabled:
+                            if (not settings.premium_partial_fill) and premium_append_mode_enabled:
                                 effective_reprice_threshold = Decimal("0")
-                            elif reprice_threshold_value > 0:
+                            elif settings.reprice_threshold_value > 0:
                                 effective_reprice_threshold = client.normalize_price_delta(
                                     spot_symbol,
-                                    reprice_threshold_value,
+                                    settings.reprice_threshold_value,
                                     min_one_tick=True,
                                 )
                             else:
                                 effective_reprice_threshold = Decimal("0")
                             premium_append_log_text = Decimal("0")
-                            if (not premium_partial_fill) and premium_append_mode_enabled:
+                            if (not settings.premium_partial_fill) and premium_append_mode_enabled:
                                 premium_append_log_text = client.normalize_price_delta(
                                     spot_symbol,
-                                    premium_append_threshold_value,
+                                    settings.premium_append_threshold_value,
                                     min_one_tick=True,
                                 )
                             logger.info(
                                 "账号 #%d 开始执行溢价单策略：预买BNB金额=%s，溢价=%s %s，笔数=%s，追加挂单=%s %s，部分成交循环=%s，剩余bnb手续费=%s，重挂阈值=%s %s",
                                 idx,
                                 account_bnb_topup_amount_value,
-                                premium_delta_value,
+                                settings.premium_delta_value,
                                 quote_asset,
-                                premium_order_count,
+                                settings.premium_order_count,
                                 BinanceClient._format_decimal(premium_append_log_text),
                                 quote_asset,
-                                "开" if premium_partial_fill else "关",
-                                bnb_fee_stop_value,
+                                "开" if settings.premium_partial_fill else "关",
+                                settings.bnb_fee_stop_value,
                                 BinanceClient._format_decimal(effective_reprice_threshold),
                                 quote_asset,
                             )
@@ -3757,9 +3700,9 @@ class ExchangeAppBatchMixin(object):
                                 self.record_withdraw(idx_local, api_key, address, amt)
 
                         self._assert_account_cleanup_finished(client, acc["api_key"])
-                        strategy = Strategy(
+                        strategy = create_strategy(
+                            Strategy, settings,
                             client=client,
-                            spot_rounds=spot_rounds,
                             withdraw_coin=withdraw_coin,
                             withdraw_address=acc["address"],
                             withdraw_network=acc["network"],
@@ -3768,30 +3711,11 @@ class ExchangeAppBatchMixin(object):
                             sleep_fn=sleep_fn,
                             enable_withdraw=enable_withdraw,
                             withdraw_callback=withdraw_callback,
-                            trade_account_type=trade_account_type,
-                            trade_mode=trade_mode,
-                            market_stop_mode=market_stop_mode,
                             market_stagger_coordinator=market_stagger_coordinator,
                             market_stagger_lane_id=thread_id,
-                            premium_delta=premium_delta_value,
-                            premium_order_count=premium_order_count,
-                            premium_append_threshold=premium_append_threshold_value,
-                            premium_partial_fill=premium_partial_fill,
-                            bnb_fee_stop_value=bnb_fee_stop_value,
                             bnb_topup_amount=account_bnb_topup_amount_value,
-                            reprice_threshold_amount=reprice_threshold_value,
-                            ladder_layout=ladder_layout,
-                            ladder_min_pool_notional=ladder_min_pool_notional_value,
-                            ladder_sell_premium_enabled=ladder_sell_premium_enabled,
-                            ladder_sell_premium=ladder_sell_premium_value,
-                            auto_ladder_settings=self.auto_ladder_settings_store if trade_mode == TRADE_MODE_AUTO_LADDER else None,
-                            auto_ladder_observer=auto_ladder_observer if trade_mode == TRADE_MODE_AUTO_LADDER else None,
-                            futures_symbol=futures_symbol,
-                            futures_rounds=futures_rounds,
-                            futures_amount=futures_amount_value,
-                            futures_leverage=futures_leverage,
-                            futures_margin_type=futures_margin_type,
-                            futures_side=futures_side,
+                            auto_ladder_settings=self.auto_ladder_settings_store if settings.trade_mode == TRADE_MODE_AUTO_LADDER else None,
+                            auto_ladder_observer=auto_ladder_observer if settings.trade_mode == TRADE_MODE_AUTO_LADDER else None,
                             operation_journal=self.exchange_operation_journal,
                             operation_scope=self._exchange_operation_scope(acc["api_key"]),
                             cleanup_callback=getattr(self, "_record_strategy_cleanup", None),
@@ -3799,8 +3723,8 @@ class ExchangeAppBatchMixin(object):
 
                         strategy_result, trade_stats_text = self._run_strategy_with_spot_statistics(
                             strategy, client, combined_stop, progress_cb,
-                            trade_account_type=trade_account_type,
-                            trade_mode=trade_mode,
+                            trade_account_type=settings.trade_account_type,
+                            trade_mode=settings.trade_mode,
                             zero_round_spot_conversion=zero_round_spot_conversion,
                             spot_symbol=spot_symbol,
                             quote_asset=quote_asset,
@@ -3875,10 +3799,10 @@ class ExchangeAppBatchMixin(object):
                                     enable_withdraw=enable_withdraw,
                                     strategy_result=strategy_result if isinstance(strategy_result, dict) else None,
                                     completion_text=(self._spot_strategy_completion_text(
-                                        trade_mode,
-                                        spot_rounds,
+                                        settings.trade_mode,
+                                        settings.spot_rounds,
                                         strategy_result if isinstance(strategy_result, dict) else None,
-                                    ) if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT else ""),
+                                    ) if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT else ""),
                                     trade_stats_text=trade_stats_text,
                                 )
                                 if status_text is not None:
@@ -3896,7 +3820,7 @@ class ExchangeAppBatchMixin(object):
                             )
                             if cleanup_error:
                                 set_status(self._exchange_failed_status_text(f"停止清理失败：{cleanup_error}"))
-                            elif trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER} and cleanup_confirmed:
+                            elif settings.trade_mode in {TRADE_MODE_LADDER, TRADE_MODE_AUTO_LADDER} and cleanup_confirmed:
                                 set_status("已停止（已确认撤单清仓）")
                             else:
                                 set_status("已停止")
@@ -3934,20 +3858,20 @@ class ExchangeAppBatchMixin(object):
                         sample_acc["api_secret"],
                         request_gate=batch_request_gate,
                     )
-                    if trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+                    if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
                         earn_product = validate_client.find_simple_earn_flexible_product(
-                            earn_asset,
-                            None if earn_amount_all or earn_auto_subscribe_only else earn_amount_value,
+                            settings.earn_asset,
+                            None if settings.earn_amount_all or settings.earn_auto_subscribe_only else settings.earn_amount_value,
                         )
                         validated_earn_product_id = str(earn_product.get("productId") or "").strip()
                     else:
                         validated_quote_asset = self._ensure_trade_symbol_supported(
                             validate_client,
-                            trade_account_type,
-                            trade_mode,
+                            settings.trade_account_type,
+                            settings.trade_mode,
                             spot_symbol,
-                            futures_symbol,
-                            spot_rounds,
+                            settings.futures_symbol,
+                            settings.spot_rounds,
                         )
                     self._begin_batch_summary_tracking(
                         action_label=batch_action_label,
@@ -3960,7 +3884,7 @@ class ExchangeAppBatchMixin(object):
                                 if (
                                     not batch_total_asset_only
                                     and not batch_collect_bnb_mode
-                                    and trade_account_type != TRADE_ACCOUNT_TYPE_EARN
+                                    and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN
                                 )
                                 else None
                             ),
@@ -3969,7 +3893,7 @@ class ExchangeAppBatchMixin(object):
                                 if (
                                     not batch_total_asset_only
                                     and not batch_collect_bnb_mode
-                                    and trade_account_type != TRADE_ACCOUNT_TYPE_EARN
+                                    and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN
                                     and show_bnb_topup_option
                                 )
                                 else None
@@ -3995,8 +3919,8 @@ class ExchangeAppBatchMixin(object):
                             self.status_var.set(f"状态：查询全部总资产中 (并发 {worker_count} 线程)...")
                         elif batch_collect_bnb_mode:
                             self.status_var.set(f"状态：归集BNB并提现中 (并发 {worker_count} 线程)...")
-                        elif trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-                            action_text = "开启自动申购" if earn_auto_subscribe_only else "理财存入"
+                        elif settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+                            action_text = "开启自动申购" if settings.earn_auto_subscribe_only else "理财存入"
                             self.status_var.set(f"状态：{action_text}中 (并发 {worker_count} 线程)...")
                         else:
                             self.status_var.set(f"状态：批量执行中 (并发 {worker_count} 线程)...")
@@ -4013,7 +3937,7 @@ class ExchangeAppBatchMixin(object):
                     return
                 finally:
                     self._close_binance_client_instance(validate_client)
-            if trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and trade_mode == TRADE_MODE_AUTO_LADDER:
+            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and settings.trade_mode == TRADE_MODE_AUTO_LADDER:
                 try:
                     sample_acc = selected[0]
                     auto_ladder_observer_client = self._create_binance_client(

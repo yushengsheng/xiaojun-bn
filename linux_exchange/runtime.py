@@ -17,9 +17,11 @@ import exchange_app_base as base
 from exchange_app_accounts import ExchangeAppAccountsMixin
 from exchange_app_batch import ExchangeAppBatchMixin
 from exchange_app_config import ExchangeAppConfigMixin
-from exchange_app_stocks import ExchangeAppStocksMixin, stock_payload
+from exchange_app_stocks import ExchangeAppStocksMixin
 from exchange_auto_ladder import AutoLadderSettings, AutoLadderSettingsStore
-from exchange_stocks import STOCK_FIELDS, STOCK_TYPE, StockSettings
+from exchange_controller import ExchangeController
+from exchange_settings import delay_value, parse_trade_mode_settings, rate_limit_wait_seconds_value
+from exchange_stocks import STOCK_FIELDS
 from shared_utils import start_ui_bridge, stop_ui_bridge
 from stores import _save_authenticated_config, _load_authenticated_config
 
@@ -117,7 +119,7 @@ class ViewState(dict):
 
 
 class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
-                       ExchangeAppAccountsMixin, ExchangeAppConfigMixin):
+                       ExchangeAppAccountsMixin, ExchangeAppConfigMixin, ExchangeController):
     def __init__(self):
         self.client = None
         self.worker_thread = None
@@ -216,24 +218,18 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
                 raise ValueError(field["label"] + "格式无效")
             if field["options"] and value not in field["options"]:
                 raise ValueError(field["label"] + "选项无效")
-        # The validator owns independent values even while strategy threads are
-        # reading the current view. It cannot start clients or a proxy runtime.
-        validator = object.__new__(HeadlessExchange)
-        validator.stock_vars = {n: Value(proposed["stock_" + n]) for n in STOCK_FIELDS}
-        for f in field_schema():
-            if not f["name"].startswith("stock_"):
-                setattr(validator, f["name"] + "_var", Value(proposed[f["name"]]))
-        validator._collect_trade_mode_settings()
+        # Validate a plain snapshot without constructing or changing any view.
+        parse_trade_mode_settings(proposed, stock_settings={n: proposed["stock_" + n] for n in STOCK_FIELDS})
         from input_validation import bounded_int, finite_float
         bounded_int(proposed["max_threads"], "线程数")
         bounded_int(proposed["usdt_timeout"], "到账超时", minimum=0, maximum=86400)
         finite_float(proposed["withdraw_buffer"], "提现预留", maximum=None)
-        minimum = validator._delay_var_value(validator.min_delay_var, 1000, "最小")
-        maximum = validator._delay_var_value(validator.max_delay_var, 3000, "最大")
+        minimum = delay_value(proposed["min_delay"], 1000, "最小")
+        maximum = delay_value(proposed["max_delay"], 3000, "最大")
         if minimum > maximum:
             raise ValueError("最小延迟不能大于最大延迟")
-        validator._rate_limit_wait_seconds_value()
-        validator._normalize_exchange_proxy(str(proposed["exchange_proxy"]))
+        rate_limit_wait_seconds_value(proposed["rate_limit_wait"])
+        self._normalize_exchange_proxy(str(proposed["exchange_proxy"]))
         parsed_auto = AutoLadderSettings.parse(auto) if auto is not None else None
         old = self.settings
         old_auto, _ = self.auto_ladder_settings_store.snapshot()
@@ -466,13 +462,11 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         return None
 
 
-# Only controller methods are borrowed. Tk itself is never a base class.
-for _name, _value in base.ExchangeAppBase.__dict__.items():
-    if not _name.startswith("__") and (callable(_value) or isinstance(_value, (staticmethod, classmethod))):
-        if not hasattr(HeadlessExchange, _name):
-            setattr(HeadlessExchange, _name, _value)
+# Presentation hooks used by shared account/configuration mixins. New desktop
+# methods cannot silently become part of the Linux controller contract.
 for _name in ("_set_account_manage_buttons_state", "_set_combo_states_for_run",
               "_refresh_account_list_hint", "_refresh_account_tree_row", "_insert_account_tree_row",
               "_apply_account_row_style", "_update_toggle_select_button_text",
-              "_focus_account_list_for_paste", "_refresh_exchange_proxy_summary"):
+              "_focus_account_list_for_paste", "_refresh_exchange_proxy_summary",
+              "_refresh_strategy_panel_layout"):
     setattr(HeadlessExchange, _name, HeadlessExchange._view_noop)

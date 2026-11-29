@@ -21,6 +21,33 @@ def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def encrypted_recovery(data, password, identity=None):
+    code = '''
+import json,sys
+from pathlib import Path
+from app_lock import AppLockManager
+from secret_box import SecretBox
+from operation_journal import OperationJournal
+from secure_config import config_context,unseal_config_payload
+value=json.load(sys.stdin); data=Path(value['data'])
+box=SecretBox(data/'.secret.key'); lock=AppLockManager(data/'app_lock.json',box)
+lock.unlock(value['password'])
+journal=OperationJournal(data/'acceptance-recovery.json',secret_box=box)
+if value['identity'] is None:
+    print(journal.begin('exchange-order','disposable-account',{'order_id':'disposable-order'}))
+else:
+    assert journal.active_entries()[0]['id']==value['identity']
+    raw,_=unseal_config_payload(json.loads((data/'accounts.json').read_text()),secret_box=box,context=config_context(data/'accounts.json'))
+    accounts=raw if isinstance(raw,list) else raw['accounts']
+    assert box.decrypt(accounts[0]['api_secret'])=='disposable-uninstall-fixture-secret'
+    print('ARCHIVED ENCRYPTED RECOVERY OK')
+'''
+    result = subprocess.run(['/opt/xiaojun-exchange/venv/bin/python', '-c', code],
+        input=json.dumps(dict(data=str(data), password=password, identity=identity)),
+        cwd='/opt/xiaojun-exchange/current', text=True, capture_output=True, check=True, timeout=30)
+    return result.stdout.strip()
+
+
 def check_log_retention(root):
     # Exercise the installed policy on disposable paths. Repeated hourly checks
     # must not truncate a large log written today or disturb trading services.
@@ -52,7 +79,10 @@ def main():
     parser.add_argument('bundle')
     args = parser.parse_args()
     assert os.geteuid() == 0 and not Path('/opt/xiaojun-exchange').exists(), 'Fresh disposable runner required'
-    root = Path('build/linux-install-acceptance').resolve(); root.mkdir(parents=True)
+    root = Path('测试文件夹') / f'linux-install-acceptance-{time.time_ns()}'
+    root = root.resolve(); root.mkdir(parents=True)
+    (root / '.task-owner').write_text('Disposable Linux release acceptance; no real accounts')
+    os.environ.update(TEMP=str(root), TMP=str(root), TMPDIR=str(root), PYTHONDONTWRITEBYTECODE='1')
     with tarfile.open(args.bundle) as archive:
         for entry in archive.getmembers():
             assert entry.isfile() and not Path(entry.name).is_absolute() and '..' not in Path(entry.name).parts
@@ -65,8 +95,11 @@ def main():
     try:
         password = secrets.token_urlsafe(24)
         command = ['python3', str(root/'source/linux_exchange/deploy.py'), '--source', str(root/'source'),
-                   '--host', '127.0.0.1', '--tls-cert', str(cert), '--tls-key', str(key)]
-        subprocess.run([*command, '--credentials-stdin'], input=(password+'\0').encode(), check=True)
+                   '--host', '127.0.0.1', '--port', '26483', '--tls-cert', str(cert), '--tls-key', str(key)]
+        installed = subprocess.run(command, capture_output=True, text=True, check=True)
+        setup_file = Path('/var/lib/xiaojun-exchange/setup-token')
+        initial_token = setup_file.read_text().strip()
+        assert '/#setup=' + initial_token in installed.stdout, 'First-visit setup link missing'
         origin = 'https://127.0.0.1:26483'
         cookies = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))),
@@ -76,12 +109,17 @@ def main():
             req = urllib.request.Request(origin+path, data=body, headers={'Content-Type':'application/json', **(headers or {})})
             with opener.open(req, timeout=15) as response:
                 return response, response.read()
-        _, body = request('/api/health'); assert json.loads(body) == dict(configured=True, unlocked=False, busy=False)
+        _, body = request('/api/health'); assert json.loads(body) == dict(configured=False, unlocked=False, busy=False)
         try:
             request('/api/state'); raise AssertionError('Unauthenticated state exposed')
         except urllib.error.HTTPError as exc: assert exc.code == 401
-        assert not Path('/var/lib/xiaojun-exchange/setup-token').exists()
-        response, body = request('/api/login', {'password':password}, {'Origin':origin})
+        for invalid in ('', 'incorrect-setup-proof'):
+            try:
+                request('/api/login', {'password':password, 'setup_token':invalid}, {'Origin':origin})
+                raise AssertionError('First-visit password setup accepted without setup proof')
+            except urllib.error.HTTPError as exc: assert exc.code == 401
+        response, body = request('/api/login', {'password':password, 'setup_token':initial_token}, {'Origin':origin})
+        assert not setup_file.exists(), 'Setup proof was not consumed'
         assert all(x in response.headers['Set-Cookie'].lower() for x in ('secure', 'httponly', 'samesite=strict'))
         csrf = json.loads(body)['csrf']; headers = {'Origin':origin,'X-CSRF-Token':csrf}
         _, body = request('/api/state'); assert json.loads(body)['accounts'] == []
@@ -173,6 +211,7 @@ def main():
             raise AssertionError('Old password still accepted after change')
         except urllib.error.HTTPError as exc: assert exc.code == 401
         response, body = request('/api/login', {'password':new_password}, {'Origin':origin})
+        headers = {'Origin':origin, 'X-CSRF-Token':json.loads(body)['csrf']}
         _, body = request('/api/state'); assert json.loads(body)['settings']['max_threads'] == 2
         hashes = {p:p.read_bytes() for p in data.glob('*.json*')}
         subprocess.run([*upgrade, '--credentials-stdin'], input=b'\0', check=True)
@@ -181,7 +220,43 @@ def main():
         assert downgrade.returncode != 0
         assert upgraded_pid == run('systemctl','show','xiaojun-exchange-worker.service','--property=MainPID','--value')
         assert sentinel.getsockname()[1] == 35123
-        print('LINUX INSTALL ACCEPTANCE OK: HTTPS, custom password, password change/blank retention, CSRF, services, isolation, cleanup, automatic install/upgrade, no-op, encrypted data preservation and downgrade refusal')
+        # Exercise the actual HTTPS account writer and encrypted operation journal.
+        # No exchange request or financial submission is made by these fixtures.
+        request('/api/accounts', {'accounts':[dict(api_key='disposable-uninstall-fixture-key',
+            api_secret='disposable-uninstall-fixture-secret', selected=True)]}, headers)
+        identity = encrypted_recovery(data, new_password)
+        protected_data = {p.name:p.read_bytes() for p in data.iterdir()
+                          if p.is_file() and ('.json' in p.name or p.name == '.secret.key')}
+        assert b'disposable-uninstall-fixture-secret' not in protected_data['accounts.json']
+        remover = ['python3', '/opt/xiaojun-exchange/current/linux_exchange/uninstall.py']
+        run(*remover, '--check')
+        assert upgraded_pid == run('systemctl','show','xiaojun-exchange-worker.service','--property=MainPID','--value')
+        run(*remover)
+        assert not any(path.exists() for path in (Path('/opt/xiaojun-exchange'), Path('/etc/xiaojun-exchange'), data))
+        assert not list(Path('/etc/systemd/system').glob('xiaojun-exchange-*'))
+        records = list(Path('/var/backups/xiaojun-exchange').glob('*/uninstall-complete.json'))
+        assert len(records) == 1
+        record = records[0]; archived = json.loads(record.read_text())
+        saved_data = record.parent / archived['paths'][str(data)]
+        assert record.parent.stat().st_mode & 0o777 == 0o700
+        assert all((saved_data/name).read_bytes() == value for name,value in protected_data.items())
+        # Reinstall is a genuinely fresh setup with a new selected port/password.
+        reinstall = list(command); reinstall[reinstall.index('--port')+1] = '27483'
+        reinstalled = subprocess.run(reinstall, capture_output=True, text=True, check=True)
+        origin = 'https://127.0.0.1:27483'; cookies.clear()
+        new_token = setup_file.read_text().strip()
+        assert new_token != initial_token and '/#setup='+new_token in reinstalled.stdout
+        _, body = request('/api/health'); assert json.loads(body)['configured'] is False
+        fresh_password = secrets.token_urlsafe(24)
+        response, body = request('/api/login', {'password':fresh_password,'setup_token':new_token}, {'Origin':origin})
+        _, body = request('/api/state'); assert json.loads(body)['accounts'] == []
+        try:
+            request('/api/login', {'password':new_password}, {'Origin':origin})
+            raise AssertionError('Reinstallation retained the old active password')
+        except urllib.error.HTTPError as exc: assert exc.code == 401
+        assert encrypted_recovery(saved_data, new_password, identity) == 'ARCHIVED ENCRYPTED RECOVERY OK'
+        assert sentinel.getsockname()[1] == 35123
+        print('LINUX INSTALL ACCEPTANCE OK: HTTPS, first-visit setup proof, password/port preservation, CSRF, services, no-op, downgrade refusal, safe uninstall, fresh reinstall and readable encrypted recovery backup')
     finally:
         sentinel.close()
 

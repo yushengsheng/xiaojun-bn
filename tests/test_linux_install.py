@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import socket
+import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -45,6 +47,79 @@ class LinuxInstallTests(unittest.TestCase):
         subprocess.run(['bash', '-n', str(script)], check=True, timeout=10)
         result = subprocess.run(['bash', str(script), '--help'], check=True, capture_output=True, text=True, timeout=10)
         self.assertIn('--version vX.Y.Z', result.stdout)
+        self.assertIn('--update', result.stdout)
+        self.assertIn('--uninstall', result.stdout)
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash argument compatibility runs on Linux/macOS')
+    def test_one_port_version_and_legacy_arguments_are_distinct(self):
+        script = Path(__file__).resolve().parents[1] / 'install-linux.sh'
+        parse = script.read_text(encoding='utf-8').split('if [[ "$EUID"')[0]
+        parse += '\nprintf "%s\\n" "$action" "$version" "$credentials" "${args[@]}"\n'
+        cases = [
+            (['27483'], ['auto', '', '0', '--port', '27483']),
+            (['27483', '--version', 'v1.1.90'], ['auto', 'v1.1.90', '0', '--port', '27483']),
+            (['--version', 'v1.1.90', '--port', '27483'], ['auto', 'v1.1.90', '0', '--port', '27483']),
+            (['panel.example.com', '27483', 'fixture-password'], ['auto', '', '1', '--host', 'panel.example.com', '--port', '27483']),
+            (['--update', '--version', 'v1.1.90'], ['update', 'v1.1.90', '0']),
+            (['--uninstall', '--check'], ['uninstall', '', '0', '--check']),
+        ]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(['bash', '-c', parse, 'installer', *arguments], check=True, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.stdout.splitlines(), expected)
+        rejected = subprocess.run(['bash', '-c', parse, 'installer', '--update', '--retry-incomplete'], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(rejected.returncode, 0)
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash legacy-deployment bridge runs on Linux/macOS')
+    def test_new_shell_flags_work_with_old_deploy_without_new_options(self):
+        script = (Path(__file__).resolve().parents[1] / 'install-linux.sh').read_text(encoding='utf-8')
+        fixture = self.fixture().resolve()
+        stage = fixture / 'stage'; source = stage / 'source'; package = source / 'linux_exchange'
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text('')
+        (package / 'install.py').write_text(f'from pathlib import Path\nDATA=Path({str(fixture / "data")!r})\nCONFIG=Path({str(fixture / "config")!r})\n')
+        (fixture / 'data').mkdir(); (fixture / 'config').mkdir()
+        (fixture / 'data' / 'setup-token').write_text('disposable-setup-token')
+        (fixture / 'config' / 'server.env').write_text('XIAOJUN_PUBLIC_ORIGIN=https://panel.example.com:27483\n')
+        (package / 'deploy.py').write_text('''import argparse,json
+from pathlib import Path
+parser=argparse.ArgumentParser()
+parser.add_argument('--source');parser.add_argument('--host');parser.add_argument('--port',type=int)
+args=parser.parse_args()
+root=Path(args.source).parents[1]
+(root/'forwarded.json').write_text(json.dumps(vars(args)))
+''')
+        prefix = script.split('if [[ "$EUID"')[0]
+        bridge = script[script.index('host_provided=0'):]
+        commands = '\n'.join((f'stage={shlex.quote(str(stage))}',
+            'curl() { printf "8.8.8.8"; }',
+            f'python3() {{ {shlex.quote(sys.executable)} "$@"; }}'))
+        for existing, arguments in ((0, ['27483', '--version', 'v1.1.90']), (1, ['--update', '--version', 'v1.1.90'])):
+            with self.subTest(existing=existing):
+                harness = prefix + commands + f'\nexisting={existing}\n' + bridge
+                result = subprocess.run(['bash', '-c', harness, 'installer', *arguments], check=True, capture_output=True, text=True, timeout=10)
+                self.assertIn('/#setup=disposable-setup-token', result.stdout)
+                forwarded = json.loads((fixture / 'forwarded.json').read_text())
+                self.assertEqual(Path(forwarded['source']).resolve(), source.resolve())
+                self.assertEqual(forwarded['host'], None if existing else '8.8.8.8')
+                self.assertEqual(forwarded['port'], None if existing else 27483)
+
+    def test_incomplete_uninstall_refuses_reinstall(self):
+        root = self.fixture()
+        (root / 'units').mkdir()
+        backup = root / 'backups' / 'uninstalled-fixture'; backup.mkdir(parents=True)
+        (backup / 'uninstall-incomplete.json').write_text('{}')
+        args = argparse.Namespace(host='8.8.8.8', port=26483, backend_port=18880, tls_cert=None, tls_key=None)
+        with ExitStack() as stack:
+            for name, value in (('ROOT', root/'app'), ('CONFIG', root/'config'), ('DATA', root/'data'), ('UNITS', root/'units'), ('UNINSTALL_BACKUPS', root/'backups')):
+                stack.enter_context(patch.object(install, name, value))
+            stack.enter_context(patch.object(install.platform, 'system', return_value='Linux'))
+            stack.enter_context(patch.object(install.platform, 'machine', return_value='x86_64'))
+            stack.enter_context(patch.object(install.platform, 'freedesktop_os_release', return_value={'ID':'ubuntu','VERSION_ID':'24.04'}, create=True))
+            stack.enter_context(patch.object(install.os, 'geteuid', return_value=0, create=True))
+            stack.enter_context(patch.object(install.Path, 'is_dir', return_value=True))
+            with self.assertRaisesRegex(ValueError, '未完成的卸载'):
+                install.preflight(args)
 
     def test_auto_updates_defer_only_trading_worker_restart(self):
         directory = self.fixture() / 'needrestart'
@@ -127,6 +202,7 @@ class LinuxInstallTests(unittest.TestCase):
             self.assertTrue(all(m.isfile() and not (m.mode & 0o7000) for m in members))
             names = {m.name for m in members}
             self.assertIn('linux_exchange/install.py', names)
+            self.assertIn('linux_exchange/uninstall.py', names)
             self.assertIn('bin/sing-box', names)
             self.assertFalse(any(p.startswith(('data/', '.linux-tests/', '.venv/', '.git/')) for p in names))
             manifest = json.load(archive.extractfile('linux-release-manifest.json'))

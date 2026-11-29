@@ -92,6 +92,8 @@ py -3 -m venv .venv
 .\.venv\Scripts\python 小军bn.py
 ```
 
+Windows 源码的“一键启动”和“调试启动”共用启动检查。优先使用依赖可用的项目 `.venv`，否则尝试原有 Python 环境，兼容用户目录中的依赖及已有加密后端；可用环境不会在启动时强制升级依赖或新建虚拟环境。只有找不到依赖完整的环境时才按 `requirements.lock` 带哈希安装，安装失败不启动。调试入口保留控制台输出，已有环境不会自动删除。
+
 可选自检：
 
 ```powershell
@@ -150,20 +152,28 @@ Linux 版通过 HTTPS 网页管理交易所账号、策略、参与账号与任�
 ### 首次安装
 
 ```bash
-curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 https://github.com/yushengsheng/xiaojun-bn/releases/latest/download/install-linux.sh -o install-linux.sh && sudo bash install-linux.sh 你的公网IP 26483 '你的自定义密码'
+curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 https://github.com/yushengsheng/xiaojun-bn/releases/latest/download/install-linux.sh -o install-linux.sh && sudo bash install-linux.sh 26483
 ```
 
-只改最后的 IP、端口和单引号内的密码：首次密码至少 8 位，安装后直接访问输出的 HTTPS 地址并用该密码登录，不需要初始化码。升级填写新密码会修改密码，并提示输入原密码（不回显），用于保留原有加密数据；填写 `''` 则沿用原密码、不提示改密。同版本也可修改密码。完整的复制示例、升级、开放端口和故障处理见 [Linux 傻瓜式部署说明](LINUX_DEPLOY.md)。
+只改最后的面板端口；公网 IPv4 自动识别，首次用安装成功给出的专用 HTTPS 初始化链接打开页面并设置至少 8 位的密码，初始化码自动填入。链接仅供本人使用，设密后失效。指定版本安装在末尾追加 `--version v1.1.91`；域名或多出口环境可追加 `--host 地址`。完整命令和故障处理见 [Linux 安装与管理说明](LINUX_DEPLOY.md)。
 
 ### 升级到最新正式版
 
 已有安装且交易、查询、撤单和清理任务均空闲时，直接复制以下整条命令。以后无需修改版本号，也无需重新填写 IP、端口或密码：
 
 ```bash
-curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 https://github.com/yushengsheng/xiaojun-bn/releases/latest/download/install-linux.sh -o install-linux.sh && sudo bash install-linux.sh --password ''
+curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 https://github.com/yushengsheng/xiaojun-bn/releases/latest/download/install-linux.sh -o install-linux.sh && sudo bash install-linux.sh --update
 ```
 
-每次自动获取 GitHub 最新正式版，保留原账号、配置、密码、地址、端口、证书和恢复记录；已是最新版则跳过。`--password ''` 表示沿用原密码，不是清空密码。升级后需重新解锁，不会自动开始交易。
+每次自动获取 GitHub 最新正式版，保留原账号、配置、密码、地址、端口、证书和恢复记录；已是最新版则跳过，未安装则提示先安装。升级后需重新解锁，不会自动开始交易。旧 `--password ''` 用法仍兼容；只有显式要求改密才改变密码。
+
+### 卸载与重新安装
+
+```bash
+curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 https://github.com/yushengsheng/xiaojun-bn/releases/latest/download/install-linux.sh -o install-linux.sh && sudo bash install-linux.sh --uninstall
+```
+
+v1.1.91 起提供卸载管理器，旧版先更新。任务空闲且安装可验证时，移走本项目服务与运行目录，账号、密钥及恢复记录保留在私有卸载备份，不自动清理。重新安装需重新指定端口，并在第一次打开时设置密码；旧备份不自动导入。具体限制和备份位置见 [Linux 安装与管理说明](LINUX_DEPLOY.md)。
 
 没有 `curl` 时先运行 `sudo apt-get update && sudo apt-get install -y curl`。无需域名或付费服务。新装须开放所选面板端口及自动证书验证 TCP 80；内部端口默认 18880，可用 `--backend-port` 更改。`--check` 只预检。仍兼容 `--host 地址 --port 端口` 的选项形式；自备证书使用 `--tls-cert 完整证书路径 --tls-key 私钥路径`，无需 TCP 80，由原证书工具负责续期。
 
@@ -184,13 +194,13 @@ python3 tools/run_full_regression.py
 该入口使用项目内 `.venv-regression`。首次运行或依赖锁变化时会按
 `requirements-build.lock` 自动重建，后续直接复用，不依赖会被系统清理的临时目录。
 
-Windows 可在已安装构建锁依赖的项目虚拟环境中运行：
+Windows 使用同一完整门禁入口（调用可用的 Python 3.11）：
 
 ```powershell
-.\.venv\Scripts\python tools\run_regression.py --gui
+.\.venv\Scripts\python tools\run_full_regression.py
 ```
 
-需要额外验证公网 RPC 时再加 `--online`。如果只是确认当前 Python 环境是否隔离，可运行：
+`run_regression.py` 是 CI 和完整门禁内部使用的底层检查器，不代替完整本地门禁。需要额外验证公网 RPC 时，可单独运行主程序的 `--selftest-online`。如果只是确认当前 Python 环境是否隔离，可运行：
 
 ```powershell
 .\.venv\Scripts\python tools\check_python_environment.py

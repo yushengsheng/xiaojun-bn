@@ -132,9 +132,14 @@ automatic upgrade, settings/certificate preservation, no-op and downgrade
 refusal. Automatic IP/domain TLS uses the pinned Certbot lock and TCP 80;
 supplied certificates retain renewal responsibility with the supplying tool.
 No deployment starts trading or resumes interrupted commands automatically.
-The simple command accepts `IP PORT 'PASSWORD'`. Fresh installation initializes
-that password through the existing local worker API and returns locked. For
-upgrades an empty password retains the existing password; an explicit new
+The simple command accepts `PORT`, discovers the public IPv4 address when no
+`--host` is supplied, and prints a private one-time setup link. The first web
+visit sets the password through the existing setup-token protection. Fresh
+shell installation requires an explicit port. `--version vX.Y.Z` selects a
+published Linux release; `--update` requires an existing installation and keeps
+its address, ports and password. The legacy `IP PORT 'PASSWORD'` form remains
+compatible and initializes the password through the local worker API. For
+legacy upgrades an empty password retains the existing password; an explicit new
 password prompts for the old one before touching deployment state, then rewraps
 the same master key through the existing password-change API. Passwords are
 passed to the Python installer over stdin, never subprocess arguments or logs.
@@ -142,7 +147,15 @@ Private snapshots preserve password wrappers, ownership and setup state for
 rollback; interrupted initialization retains a new key rather than orphaning
 data. The Linux acceptance gate tests explicit initialization, changed/retained
 passwords and encrypted settings. Isolated service tests cover lost password
-write replies with real encryption and accounts/recovery data. See
-`LINUX_DEPLOY.md` for the copy-and-fill instructions.
+write replies with real encryption and accounts/recovery data.
+From v1.1.91, `--uninstall` invokes the installed management module, validates
+the managed services and idleness, and moves the installation into a private
+same-filesystem backup under `/var/backups/xiaojun-exchange`. It preserves
+accounts, keys and journals rather than purging them. Failed removal rolls back
+or retains a recovery marker; incomplete removal blocks a fresh installation.
+Reinstallation uses a new port choice and first-visit password, without importing
+old backup data. Older releases must first update to obtain this manager. The
+Linux acceptance gate also covers first-visit setup and uninstall/reinstall.
+See `LINUX_DEPLOY.md` for the copy-and-fill instructions.
 
 If new internal modules are added, update the workflow hidden imports when needed so packaged builds remain complete. If selftest modules are split, keep `tools/pyinstaller_common_args.py` and `tests/test_packaging_args.py` in sync.
