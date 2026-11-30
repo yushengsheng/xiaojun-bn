@@ -30,6 +30,7 @@ HIDDEN_IMPORTS = (
     "config_transaction",
     "exchange_funds_recovery",
     "exchange_order_recovery",
+    "exchange_interaction",
     "exchange_stocks",
     "exchange_app_stocks",
     "exchange_account_destruction",

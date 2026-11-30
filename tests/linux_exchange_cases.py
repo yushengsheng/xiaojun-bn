@@ -1,6 +1,7 @@
 """Isolated integration fixtures; exchange writes use fake clients only."""
 from pathlib import Path
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -598,4 +599,5 @@ if __name__=="__main__":
         globals()[sys.argv[1]]()
         print("LINUX CASE OK",sys.argv[1])
     finally:
+        logging.shutdown()
         shutil.rmtree(WORK)

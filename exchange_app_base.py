@@ -128,6 +128,10 @@ from stores import (
     _atomic_write_text,
     _atomic_write_text_with_backup,
     _load_authenticated_config,
+    _read_text_snapshot,
+    _require_dict_payload,
+    _restore_text_snapshot,
+    _save_authenticated_config as _atomic_write_config_json,
     config_or_backup_exists,
 )
 
@@ -151,37 +155,8 @@ def _load_onchain_page_class():
 
 def _json_dump_text(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
-def _read_text_snapshot(path: Path) -> str | None:
-    if not path.exists():
-        return None
-    return path.read_text(encoding="utf-8")
-def _restore_text_snapshot(path: Path, snapshot: str | None) -> None:
-    if snapshot is None:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            path.with_name(f"{path.name}{CONFIG_BACKUP_SUFFIX}").unlink()
-        except FileNotFoundError:
-            pass
-        return
-    _atomic_write_text_with_backup(path, snapshot, encoding="utf-8")
 def _atomic_write_json(path: Path, payload: object) -> None:
     _atomic_write_text(path, _json_dump_text(payload), encoding="utf-8")
-def _atomic_write_config_json(path: Path, payload: object) -> None:
-    _atomic_write_json_with_backup(
-        path,
-        payload,
-        encoding="utf-8",
-        secret_box=SECRET_BOX,
-        config_context=secure_config_context(path),
-    )
-def _require_dict_payload(raw: object) -> None:
-    if isinstance(raw, dict):
-        return
-    raise RuntimeError("配置文件结构无效")
-
 class ExchangeAppBase(ExchangeController, tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1423,6 +1398,7 @@ class ExchangeAppBase(ExchangeController, tk.Tk):
         self.destroy()
 
 
+# Legacy import facade; shared modules import their owning modules directly.
 _STAR_EXPORT_NAMES = {
     "_atomic_write_config_json",
     "_atomic_write_json",

@@ -3,22 +3,16 @@
 
 from __future__ import annotations
 
-from input_validation import bounded_int, finite_decimal, finite_float, MAX_RETRY_COUNT
-
+import queue
+import threading
 import tkinter as tk
-from tkinter import ttk
+from decimal import Decimal, InvalidOperation
+from tkinter import messagebox, ttk
 
+from core_models import WithdrawRuntimeParams
+from input_validation import bounded_int, finite_decimal, finite_float, MAX_RETRY_COUNT
 from onchain_relay_runner import _relay_is_document_recovery, _relay_recovery_records, run_relay_batch, run_relay_fee_recovery
-from page_onchain_base import (
-    Decimal,
-    InvalidOperation,
-    WithdrawRuntimeParams,
-    messagebox,
-    queue,
-    random_decimal_between,
-    set_ui_batch_size,
-    threading,
-)
+from shared_utils import random_decimal_between, set_ui_batch_size
 
 
 class OnchainTransferRunnerMixin(object):

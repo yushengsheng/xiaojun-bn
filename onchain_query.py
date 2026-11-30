@@ -3,15 +3,13 @@
 
 from __future__ import annotations
 
-from page_onchain_base import (
-    Decimal,
-    EvmToken,
-    WithdrawRuntimeParams,
-    messagebox,
-    queue,
-    set_ui_batch_size,
-    threading,
-)
+import queue
+import threading
+from decimal import Decimal
+from tkinter import messagebox
+
+from core_models import EvmToken, WithdrawRuntimeParams
+from shared_utils import set_ui_batch_size
 
 
 class OnchainQueryMixin(object):

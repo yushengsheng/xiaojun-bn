@@ -2,11 +2,17 @@
 # -*- coding: utf-8 -*-
 
 from __future__ import annotations
+from exchange_interaction import interaction_for
 
-from exchange_app_base import (
-    BinanceClient,
-    CombinedStopEvent,
-    Decimal,
+import queue
+import random
+import threading
+import time
+import tkinter as tk
+from exchange_binance_client import BinanceClient, SharedRateLimitGate, summarize_exchange_exception
+from exchange_strategy import CombinedStopEvent, MarketStaggerCoordinator, Strategy
+from decimal import Decimal
+from exchange_constants import (
     FUTURES_AMOUNT_DEFAULT,
     FUTURES_LEVERAGE_DEFAULT,
     FUTURES_ROUNDS_DEFAULT,
@@ -16,15 +22,12 @@ from exchange_app_base import (
     LADDER_SELL_PREMIUM_DEFAULT,
     LADDER_SELL_PREMIUM_ENABLED_DEFAULT,
     MARKET_STAGGER_ENABLED_DEFAULT,
-    MarketStaggerCoordinator,
     MARKET_STOP_MODE_BNB,
     MARKET_STOP_MODE_DEFAULT,
     PREMIUM_APPEND_THRESHOLD_DEFAULT,
     PREMIUM_ORDER_COUNT_DEFAULT,
     REPRICE_THRESHOLD_DEFAULT,
     SPOT_ROUNDS_DEFAULT,
-    SharedRateLimitGate,
-    Strategy,
     TRADE_ACCOUNT_TYPE_EARN,
     TRADE_ACCOUNT_TYPE_FUTURES,
     TRADE_ACCOUNT_TYPE_SPOT,
@@ -37,19 +40,10 @@ from exchange_app_base import (
     TRADE_MODE_PREMIUM,
     WITHDRAW_COIN_DEFAULT,
     WITHDRAW_NETWORK_DEFAULT,
-    clear_exchange_account_log_index,
-    logger,
-    messagebox,
-    queue,
-    random,
-    schedule_ui_callback,
-    set_exchange_account_log_index,
-    summarize_exchange_exception,
-    threading,
-    time,
-    tk,
-    ttk,
 )
+from exchange_logging import clear_exchange_account_log_index, logger, set_exchange_account_log_index
+from tkinter import messagebox, ttk
+from shared_utils import schedule_ui_callback
 from exchange_strategy_factory import TradeSettingsSnapshot, create_strategy
 from input_validation import bounded_int, finite_float
 from exchange_order_recovery import exchange_operation_scope
@@ -382,13 +376,13 @@ class ExchangeAppBatchMixin(object):
         if self.trade_account_type_var.get() == STOCK_TYPE:
             return self.start_stock_tasks()
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "任务已经在运行中")
+            interaction_for(self, messagebox).showinfo("提示", "任务已经在运行中")
             return
 
         key = self.api_key_var.get().strip()
         secret = self.api_secret_var.get().strip()
         if not key or not secret:
-            messagebox.showerror("错误", "请先填写 API KEY 和 SECRET")
+            interaction_for(self, messagebox).showerror("错误", "请先填写 API KEY 和 SECRET")
             return
 
         try:
@@ -401,7 +395,7 @@ class ExchangeAppBatchMixin(object):
             usdt_timeout = bounded_int(self.usdt_timeout_var.get(), "到账超时", minimum=0, maximum=86400)
             rate_limit_wait_seconds = self._rate_limit_wait_seconds_value()
         except (ValueError, RuntimeError) as e:
-            messagebox.showerror("错误", str(e) or "参数格式不正确")
+            interaction_for(self, messagebox).showerror("错误", str(e) or "参数格式不正确")
             return
 
         spot_symbol = BinanceClient.normalize_trade_symbol(self.spot_symbol_var.get())
@@ -417,7 +411,7 @@ class ExchangeAppBatchMixin(object):
         withdraw_coin = self.withdraw_coin_var.get().strip().upper()
 
         if settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN and enable_withdraw and (not withdraw_address or not withdraw_network or not withdraw_coin):
-            messagebox.showerror("错误", "开启自动提现时，请填写 提现地址 / 网络 / 币种")
+            interaction_for(self, messagebox).showerror("错误", "开启自动提现时，请填写 提现地址 / 网络 / 币种")
             return
 
         client = None
@@ -473,7 +467,7 @@ class ExchangeAppBatchMixin(object):
                 self._assert_account_cleanup_finished(client, key)
         except Exception as e:
             self._close_binance_client_instance(client)
-            messagebox.showerror("错误", "Binance 连接初始化失败: %s" % e)
+            interaction_for(self, messagebox).showerror("错误", "Binance 连接初始化失败: %s" % e)
             return
         required_quote_amount = None
         if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and settings.futures_amount_value is not None and settings.futures_leverage > 0:
@@ -781,7 +775,7 @@ class ExchangeAppBatchMixin(object):
         secret = self.api_secret_var.get().strip()
         if not key or not secret:
             if not silent:
-                messagebox.showerror("错误", "请先填写 API KEY 和 SECRET")
+                interaction_for(self, messagebox).showerror("错误", "请先填写 API KEY 和 SECRET")
             return
 
         def worker():
@@ -810,7 +804,7 @@ class ExchangeAppBatchMixin(object):
     def manual_withdraw(self):
         client = self.client
         if not client:
-            messagebox.showerror("错误", "请先使用当前 API 创建连接（点击一次开始或刷新余额）")
+            interaction_for(self, messagebox).showerror("错误", "请先使用当前 API 创建连接（点击一次开始或刷新余额）")
             return
 
         address = self.withdraw_addr_var.get().strip()
@@ -819,11 +813,11 @@ class ExchangeAppBatchMixin(object):
         try:
             buffer_val = finite_float(self.withdraw_buffer_var.get(), "提现预留", maximum=None)
         except (ValueError, RuntimeError) as exc:
-            messagebox.showerror("错误", str(exc) or "提现预留格式不正确")
+            interaction_for(self, messagebox).showerror("错误", str(exc) or "提现预留格式不正确")
             return
 
         if not address or not network or not coin:
-            messagebox.showerror("错误", "请填写 提现地址 / 网络 / 币种")
+            interaction_for(self, messagebox).showerror("错误", "请填写 提现地址 / 网络 / 币种")
             return
 
         def worker(client_ref=client):
@@ -952,7 +946,7 @@ class ExchangeAppBatchMixin(object):
     def _get_context_account_or_warn(self):
         acc = getattr(self, "_context_account", None)
         if acc is None or acc not in self.accounts:
-            messagebox.showinfo("提示", "请先右键选择一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请先右键选择一个账号")
             return None
         return acc
     def run_context_account_execute(self):
@@ -975,7 +969,7 @@ class ExchangeAppBatchMixin(object):
         if acc is None:
             return
         if self._batch_task_active or (self.worker_thread and self.worker_thread.is_alive()):
-            messagebox.showinfo("提示", "当前有任务在运行中，请先停止后再删除账号")
+            interaction_for(self, messagebox).showinfo("提示", "当前有任务在运行中，请先停止后再删除账号")
             return
         try:
             idx_text = str(acc.get("index_var").get() or "").strip()
@@ -1008,15 +1002,15 @@ class ExchangeAppBatchMixin(object):
         if acc is None:
             return
         if not self._batch_task_active or not (self.worker_thread and self.worker_thread.is_alive()):
-            messagebox.showinfo("提示", "当前没有运行中的批量任务")
+            interaction_for(self, messagebox).showinfo("提示", "当前没有运行中的批量任务")
             return
         if not bool(acc.get("batch_active")):
-            messagebox.showinfo("提示", "该账号当前不在运行队列中")
+            interaction_for(self, messagebox).showinfo("提示", "该账号当前不在运行队列中")
             return
 
         account_stop_event = self._get_account_stop_event(acc)
         if account_stop_event.is_set():
-            messagebox.showinfo("提示", "该账号已请求停止")
+            interaction_for(self, messagebox).showinfo("提示", "该账号已请求停止")
             return
 
         account_stop_event.set()
@@ -1043,7 +1037,7 @@ class ExchangeAppBatchMixin(object):
                 earn_auto_subscribe_override=True,
             )
         except RuntimeError as e:
-            messagebox.showerror("错误", str(e))
+            interaction_for(self, messagebox).showerror("错误", str(e))
             return
         self.run_selected_accounts(
             accounts_to_run=[acc],
@@ -1986,12 +1980,12 @@ class ExchangeAppBatchMixin(object):
         )
     def retry_last_failed_batch_operation(self):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中，请先停止当前任务")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中，请先停止当前任务")
             return
         retry_info = self._last_batch_retry or {}
         failed_keys = list(retry_info.get("failed_account_keys") or [])
         if not failed_keys:
-            messagebox.showinfo("提示", "当前没有可重试的失败账号")
+            interaction_for(self, messagebox).showinfo("提示", "当前没有可重试的失败账号")
             return
 
         current_accounts_by_key = {self._account_batch_key(acc): acc for acc in self.accounts}
@@ -2003,13 +1997,13 @@ class ExchangeAppBatchMixin(object):
             elif key in stored_accounts_by_key:
                 accounts_to_retry.append(stored_accounts_by_key[key])
         if not accounts_to_retry:
-            messagebox.showinfo("提示", "失败账号已不存在，无法重试")
+            interaction_for(self, messagebox).showinfo("提示", "失败账号已不存在，无法重试")
             self._last_batch_retry = None
             self._set_retry_failed_button_state()
             return
 
         action_label = str(retry_info.get("action_label") or "批量任务")
-        if not messagebox.askyesno("确认重试", f"确认对 {len(accounts_to_retry)} 个失败账号重试“{action_label}”吗？"):
+        if not interaction_for(self, messagebox).askyesno("确认重试", f"确认对 {len(accounts_to_retry)} 个失败账号重试“{action_label}”吗？"):
             return
 
         runner = str(retry_info.get("runner") or "")
@@ -2024,13 +2018,13 @@ class ExchangeAppBatchMixin(object):
     def run_query_total_assets_for_all_accounts(self):
         selected_accounts = self._get_selected_accounts()
         if not selected_accounts:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
         self.run_selected_accounts(accounts_to_run=selected_accounts, batch_total_asset_only=True, require_confirm=False)
     @staticmethod
     def _trade_volume_query_settings_path():
-        import exchange_app_base as base
-        return base.DATA_FILE.parent / "trade_volume_query.json"
+        from app_paths import DATA_FILE
+        return DATA_FILE.parent / "trade_volume_query.json"
 
     def _load_trade_volume_query_settings(self):
         self.trade_volume_query_dates = {"start_date": "", "end_date": ""}
@@ -2088,7 +2082,7 @@ class ExchangeAppBatchMixin(object):
             try:
                 self.save_trade_volume_query_settings(dates[0].get(), dates[1].get())
             except Exception as exc:
-                messagebox.showerror("错误", str(exc), parent=dialog)
+                interaction_for(self, messagebox).showerror("错误", str(exc), parent=dialog)
                 return
             dialog.destroy()
 
@@ -2103,17 +2097,17 @@ class ExchangeAppBatchMixin(object):
 
     def run_query_monthly_trade_volume(self, accounts_to_run=None, *, query_options=None):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中，请先停止当前任务")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中，请先停止当前任务")
             return
 
         selected = list(accounts_to_run) if accounts_to_run is not None else self._get_selected_accounts()
         if not selected:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
 
         symbol = BinanceClient.normalize_trade_symbol(self.spot_symbol_var.get())
         if not symbol:
-            messagebox.showerror("错误", "现货交易对不能为空")
+            interaction_for(self, messagebox).showerror("错误", "现货交易对不能为空")
             return
         try:
             if query_options is None:
@@ -2126,7 +2120,7 @@ class ExchangeAppBatchMixin(object):
             min_delay = self._delay_var_value(self.min_delay_var, 1000, "最小")
             max_delay = self._delay_var_value(self.max_delay_var, 3000, "最大")
         except Exception as exc:
-            messagebox.showerror("错误", str(exc) or "交易对、线程数或随机延迟格式不正确")
+            interaction_for(self, messagebox).showerror("错误", str(exc) or "交易对、线程数或随机延迟格式不正确")
             return
 
         query_label = "月成交额" if period_label == "近30天" else "成交额"
@@ -2503,12 +2497,12 @@ class ExchangeAppBatchMixin(object):
         self.worker_thread = self._start_managed_thread(controller, name="exchange-monthly-trade-volume")
     def batch_redeem_flexible_earn(self, accounts_to_run=None, *, require_confirm: bool = True):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中，请先停止当前任务")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中，请先停止当前任务")
             return
 
         selected = list(accounts_to_run) if accounts_to_run is not None else self._get_selected_accounts()
         if not selected:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
 
         try:
@@ -2516,7 +2510,7 @@ class ExchangeAppBatchMixin(object):
             max_delay = self._delay_var_value(self.max_delay_var, 3000, "最大")
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
         except (ValueError, RuntimeError) as e:
-            messagebox.showerror("错误", str(e) or "参数格式不正确")
+            interaction_for(self, messagebox).showerror("错误", str(e) or "参数格式不正确")
             return
 
         if require_confirm:
@@ -2527,7 +2521,7 @@ class ExchangeAppBatchMixin(object):
                 "赎回流程会复用共享策略中的随机延迟，并遵守单账号连续赎回的接口节流。\n\n"
                 "确认继续吗？"
             )
-            if not messagebox.askyesno("确认执行", text):
+            if not interaction_for(self, messagebox).askyesno("确认执行", text):
                 return
 
         logger.info("交易所批量赎回理财链路：%s", self._exchange_proxy_route_text())
@@ -2794,7 +2788,7 @@ class ExchangeAppBatchMixin(object):
     def run_batch_collect_bnb_with_confirm(self, accounts_to_run=None):
         selected = list(accounts_to_run) if accounts_to_run is not None else self._get_selected_accounts()
         if not selected:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
         text = (
             f"即将对 {len(selected)} 个账号执行“归集BNB并提现”。\n"
@@ -2802,7 +2796,7 @@ class ExchangeAppBatchMixin(object):
             "该模式固定提取 BNB，不受“自动提现”勾选和提现币种设置影响。\n\n"
             "确认继续吗？"
         )
-        if not messagebox.askyesno("确认执行", text):
+        if not interaction_for(self, messagebox).askyesno("确认执行", text):
             return
         self.run_selected_accounts(
             accounts_to_run=selected,
@@ -2822,12 +2816,12 @@ class ExchangeAppBatchMixin(object):
         require_confirm: bool = True,
     ):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中，请先停止当前任务")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中，请先停止当前任务")
             return
 
         selected = list(accounts_to_run) if accounts_to_run is not None else self._get_selected_accounts()
         if not selected:
-            messagebox.showinfo("提示", "当前没有可执行的账号")
+            interaction_for(self, messagebox).showinfo("提示", "当前没有可执行的账号")
             return
 
         account_type = (trade_settings_override or {}).get("trade_account_type", self.trade_account_type_var.get())
@@ -2848,7 +2842,7 @@ class ExchangeAppBatchMixin(object):
                     else self._collect_trade_mode_settings()
                 )
         except (ValueError, RuntimeError) as e:
-            messagebox.showerror("错误", str(e) or "参数格式不正确 (请检查轮数/线程数/延迟等)")
+            interaction_for(self, messagebox).showerror("错误", str(e) or "参数格式不正确 (请检查轮数/线程数/延迟等)")
             return
 
         spot_symbol = BinanceClient.normalize_trade_symbol(self.spot_symbol_var.get())
@@ -2924,7 +2918,7 @@ class ExchangeAppBatchMixin(object):
                 self._rate_limit_wait_seconds_value() if use_shared_rate_limit_gate else 0
             )
         except RuntimeError as e:
-            messagebox.showerror("错误", str(e))
+            interaction_for(self, messagebox).showerror("错误", str(e))
             return
 
         configured_bnb_topup_amount_value = Decimal(str(bnb_topup_amount_value or "0"))
@@ -3930,7 +3924,7 @@ class ExchangeAppBatchMixin(object):
                     logger.error("批量执行启动校验失败: %s", e)
 
                     def _handle_start_failure(err=e):
-                        messagebox.showerror("错误", "Binance 连接初始化失败: %s" % err)
+                        interaction_for(self, messagebox).showerror("错误", "Binance 连接初始化失败: %s" % err)
                         self._restore_batch_ui_to_idle(status_text="状态：启动失败", finish_summary=False)
 
                     self._dispatch_ui(_handle_start_failure)
@@ -3978,26 +3972,26 @@ class ExchangeAppBatchMixin(object):
         self.worker_thread = self._start_managed_thread(controller, name="exchange-batch-run")
     def batch_manual_withdraw(self, accounts_to_run=None, *, require_confirm: bool = True):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中，请先停止当前任务")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中，请先停止当前任务")
             return
 
         selected = list(accounts_to_run) if accounts_to_run is not None else [acc for acc in self.accounts if acc["selected_var"].get()]
         if not selected:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
-        if require_confirm and not messagebox.askyesno("确认执行", f"确认对 {len(selected)} 个账号执行批量提现吗？"):
+        if require_confirm and not interaction_for(self, messagebox).askyesno("确认执行", f"确认对 {len(selected)} 个账号执行批量提现吗？"):
             return
 
         try:
             withdraw_buffer = finite_float(self.withdraw_buffer_var.get(), "提现预留", maximum=None)
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
         except (ValueError, RuntimeError) as exc:
-            messagebox.showerror("错误", str(exc) or "参数格式不正确")
+            interaction_for(self, messagebox).showerror("错误", str(exc) or "参数格式不正确")
             return
 
         coin = self.withdraw_coin_var.get().strip().upper()
         if not coin:
-            messagebox.showerror("错误", "请先填写提现币种")
+            interaction_for(self, messagebox).showerror("错误", "请先填写提现币种")
             return
 
         logger.info("交易所批量提现链路：%s", self._exchange_proxy_route_text())

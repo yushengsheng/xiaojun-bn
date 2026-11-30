@@ -1,4 +1,4 @@
-import sys,shutil,time
+import sys,shutil,time,logging
 from pathlib import Path
 from decimal import Decimal
 from contextlib import ExitStack
@@ -51,4 +51,6 @@ try:
    assert '失败' not in r.accounts[0]['status_var'].get(),(action,r.accounts[0]['status_var'].get())
    print('CONTROLLER OK',action,r.accounts[0]['status_var'].get(),flush=True)
  r.close_idle()
-finally:shutil.rmtree(cases.WORK)
+finally:
+ logging.shutdown()
+ shutil.rmtree(cases.WORK)

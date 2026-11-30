@@ -27,6 +27,32 @@ TASKS = {"run", "query_assets", "query_volume", "collect_bnb", "withdraw",
 READ_METHODS = {"state", "session"}
 
 
+class ServiceInteraction:
+    """Keep request errors and confirmations local to this worker instance."""
+
+    def __init__(self, add_log, context):
+        self.add_log = add_log
+        self.context = context
+
+    def showinfo(self, _title, message, **_kwargs):
+        self.add_log(message)
+        return True
+
+    def showerror(self, _title, message, **_kwargs):
+        if getattr(self.context, "control", False):
+            raise ValueError(str(message))
+        self.add_log(message)
+        return False
+
+    def showwarning(self, title, message, **kwargs):
+        if getattr(self.context, "control", False):
+            return self.showerror(title, message, **kwargs)
+        return self.showinfo(title, message, **kwargs)
+
+    def askyesno(self, *_args, **_kwargs):
+        return bool(getattr(self.context, "confirmed", False))
+
+
 class Service:
     def __init__(self, directory, setup_token_file):
         self.directory = configure_data_directory(directory)
@@ -58,27 +84,7 @@ class Service:
         self._redact_runtime = None
         self._redact_accounts = None
         self._redact_pattern = None
-        self._install_dialogs()
-
-    def _install_dialogs(self):
-        # Executed only inside the dedicated worker, never at module import.
-        from tkinter import messagebox
-        def notice(_title, message, **_kwargs):
-            self.add_log(message)
-            return True
-        def error(_title, message, **_kwargs):
-            if getattr(self.dialog_context, "control", False):
-                raise ValueError(str(message))
-            self.add_log(message)
-            return False
-        def warning(title, message, **kwargs):
-            if getattr(self.dialog_context, "control", False):
-                return error(title, message, **kwargs)
-            return notice(title, message, **kwargs)
-        messagebox.showinfo = notice
-        messagebox.showwarning = warning
-        messagebox.showerror = error
-        messagebox.askyesno = lambda *_a, **_k: bool(getattr(self.dialog_context, "confirmed", False))
+        self.interaction = ServiceInteraction(self.add_log, self.dialog_context)
 
     def redact(self, text):
         from sensitive_data import redact_sensitive_text
@@ -158,7 +164,7 @@ class Service:
                 exchange_logging.logger.removeHandler(handler)
                 exchange_logging.logger.addHandler(bounded)
         from stores import _load_authenticated_config, config_or_backup_exists
-        runtime = HeadlessExchange()
+        runtime = HeadlessExchange(interaction=self.interaction)
         try:
             if config_or_backup_exists(self.command_file):
                 self.commands = _load_authenticated_config(self.command_file)[0]
@@ -564,13 +570,13 @@ class Service:
                     self.active_run = None
 
 
-class RequestServer(socketserver.ThreadingUnixStreamServer):
-    daemon_threads = True
-    request_queue_size = 16
-
-
 def serve(args):
     import fcntl
+
+    class RequestServer(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+        request_queue_size = 16
+
     os.umask(0o077)
     data = configure_data_directory(args.data)
     lease = (data / ".worker.lock").open("a")

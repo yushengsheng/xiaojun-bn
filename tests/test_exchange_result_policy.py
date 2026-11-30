@@ -21,9 +21,10 @@ class ExchangeResultPolicyTests(unittest.TestCase):
         self.box = SecretBox(self.root / '.test-key')
         self.journal = OperationJournal(self.root / 'operations.json', secret_box=self.box, fail_unconfirmed=True)
 
-    def client(self, key='test-account', journal=None):
+    def client(self, key='test-account', journal=None, *, stop_event=None):
         with patch.object(BinanceClient, '_build_session', return_value=Mock()):
-            client = BinanceClient(key, 'test-secret', operation_journal=journal or self.journal)
+            client = BinanceClient(key, 'test-secret', operation_journal=journal or self.journal,
+                                   request_stop_event=stop_event)
         client.DEFAULT_REQUEST_RETRY_DELAY_SECONDS = 0
         self.addCleanup(client.close)
         return client
@@ -142,9 +143,10 @@ class ExchangeResultPolicyTests(unittest.TestCase):
         with self.assertRaises(ExchangeOperationFailedError):
             client.get_convert_order_status(order_id=123)
 
-    def test_one_account_failure_does_not_stop_next_account_or_share_retry_budget(self):
-        first, second = self.client(), self.client('second-account')
+    def test_failed_account_request_preserves_shared_stop_event_and_next_account_budget(self):
         stop = threading.Event()
+        first = self.client(stop_event=stop)
+        second = self.client('second-account', stop_event=stop)
         first._request_impl = Mock(side_effect=requests.ReadTimeout('lost'))
         second._request_impl = Mock(return_value={'tranId': 1})
         outcomes = []
@@ -153,6 +155,7 @@ class ExchangeResultPolicyTests(unittest.TestCase):
                 client.request(client.spot, 'POST', '/sapi/v1/asset/transfer', {'amount': '1'})
             except ExchangeOperationFailedError:
                 outcomes.append(False)
+                self.assertFalse(stop.is_set())
             else:
                 outcomes.append(True)
         self.assertEqual(outcomes, [False, True])

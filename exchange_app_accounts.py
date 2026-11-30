@@ -2,31 +2,29 @@
 # -*- coding: utf-8 -*-
 
 from __future__ import annotations
+from exchange_interaction import interaction_for
 
-from exchange_app_base import (
-    AccountEntry,
+import csv
+import random
+import re
+import sys
+import threading
+import time
+import tkinter as tk
+from core_models import AccountEntry
+from app_paths import (
     DATA_FILE,
-    Decimal,
     EXCHANGE_OPERATION_JOURNAL_FILE,
     STRATEGY_CONFIG_FILE,
     TOTAL_ASSET_RESULT_FILE,
-    WITHDRAW_NETWORK_DEFAULT,
     WITHDRAW_SUCCESS_FILE,
-    csv,
-    clear_exchange_log_queue,
-    config_or_backup_exists,
-    filedialog,
-    logger,
-    messagebox,
-    random,
-    re,
-    purge_exchange_file_logs,
-    schedule_ui_callback,
-    sys,
-    threading,
-    time,
-    tk,
 )
+from decimal import Decimal
+from exchange_constants import WITHDRAW_NETWORK_DEFAULT
+from exchange_logging import clear_exchange_log_queue, logger, purge_exchange_file_logs
+from stores import config_or_backup_exists
+from tkinter import filedialog, messagebox
+from shared_utils import schedule_ui_callback
 from exchange_account_destruction import (
     destroy_exchange_account_artifacts,
     scrub_exchange_strategy_account_credentials,
@@ -274,7 +272,7 @@ class ExchangeAppAccountsMixin(object):
 
     def destroy_all_exchange_accounts(self) -> None:
         if self._batch_task_active or (self.worker_thread and self.worker_thread.is_alive()):
-            messagebox.showwarning("无法销毁", "请先停止当前交易所任务后再销毁账号信息", parent=self)
+            interaction_for(self, messagebox).showwarning("无法销毁", "请先停止当前交易所任务后再销毁账号信息", parent=self)
             return
         warning = (
             "将直接销毁本机交易所账号、1对多来源账号、提现/资产结果、交易恢复账本、"
@@ -282,13 +280,13 @@ class ExchangeAppAccountsMixin(object):
             "共享策略的交易参数和代理设置会保留，但其中 API Key、Secret 和提现地址会清空。\n\n"
             "此操作不会使用回收站，程序无法恢复。已导出的账号文件、系统备份、云同步副本不在本次范围。"
         )
-        if not messagebox.askyesno("确认销毁所有", warning, parent=self):
+        if not interaction_for(self, messagebox).askyesno("确认销毁所有", warning, parent=self):
             return
         try:
             scrub_exchange_strategy_account_credentials(STRATEGY_CONFIG_FILE)
         except Exception as exc:
             logger.error("销毁前清空策略账号凭据失败: %s", exc)
-            messagebox.showerror("销毁失败", f"共享策略中的账号凭据无法安全清空，未执行销毁：{exc}", parent=self)
+            interaction_for(self, messagebox).showerror("销毁失败", f"共享策略中的账号凭据无法安全清空，未执行销毁：{exc}", parent=self)
             return
 
         try:
@@ -311,34 +309,34 @@ class ExchangeAppAccountsMixin(object):
             self._clear_exchange_log_widgets()
         except Exception as exc:
             logger.exception("销毁交易所账号信息时发生异常")
-            messagebox.showerror("销毁异常", f"销毁过程中发生异常，请重启程序后检查：{exc}", parent=self)
+            interaction_for(self, messagebox).showerror("销毁异常", f"销毁过程中发生异常，请重启程序后检查：{exc}", parent=self)
             return
 
         if report.ok:
             logger.info("交易所账号信息已销毁；共享策略参数和代理设置已保留")
-            messagebox.showinfo("销毁完成", "交易所账号相关信息已销毁；共享策略参数和代理设置已保留。", parent=self)
+            interaction_for(self, messagebox).showinfo("销毁完成", "交易所账号相关信息已销毁；共享策略参数和代理设置已保留。", parent=self)
             return
         failed_names = "、".join(path.name for path in report.failed)
         logger.error("部分交易所账号文件未能销毁：%s", failed_names)
-        messagebox.showwarning(
+        interaction_for(self, messagebox).showwarning(
             "部分销毁失败",
             f"账号列表已从程序中清空，但以下文件未能确认销毁：{failed_names}\n请关闭程序后检查文件权限。",
             parent=self,
         )
     def _copy_account_field(self, acc: dict | None, field_name: str, field_label: str) -> None:
         if acc is None:
-            messagebox.showinfo("提示", "请先右键选择一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请先右键选择一个账号")
             return
         value = str(acc.get(field_name) or "").strip()
         if not value:
-            messagebox.showinfo("提示", f"当前账号没有可复制的{field_label}")
+            interaction_for(self, messagebox).showinfo("提示", f"当前账号没有可复制的{field_label}")
             return
         try:
             self.clipboard_clear()
             self.clipboard_append(value)
         except tk.TclError as exc:
             logger.error("复制%s失败: %s", field_label, exc)
-            messagebox.showerror("错误", f"复制{field_label}失败：{exc}")
+            interaction_for(self, messagebox).showerror("错误", f"复制{field_label}失败：{exc}")
             return
         try:
             idx_text = str(acc.get("index_var").get() or "").strip()
@@ -399,7 +397,7 @@ class ExchangeAppAccountsMixin(object):
             return "break"
 
         if err_msg:
-            messagebox.showerror("错误", f"剪贴板导入失败：{err_msg}")
+            interaction_for(self, messagebox).showerror("错误", f"剪贴板导入失败：{err_msg}")
             return "break"
         return None
     def _parse_accounts_from_text(self, raw_text):
@@ -451,7 +449,7 @@ class ExchangeAppAccountsMixin(object):
     def _import_accounts_from_text(self, raw_text, source_name):
         parsed, err_msg = self._parse_accounts_from_text(raw_text)
         if err_msg:
-            messagebox.showerror("错误", f"{source_name}导入失败：{err_msg}")
+            interaction_for(self, messagebox).showerror("错误", f"{source_name}导入失败：{err_msg}")
             return 0
 
         existing_api_keys = {
@@ -481,9 +479,9 @@ class ExchangeAppAccountsMixin(object):
             msg = f"从{source_name}导入账号数量：{len(deduped_accounts)}"
             if duplicate_count:
                 msg += f"\n已跳过重复 API：{duplicate_count}"
-            messagebox.showinfo("成功", msg)
+            interaction_for(self, messagebox).showinfo("成功", msg)
         else:
-            messagebox.showinfo("提示", f"{source_name}没有新增账号，全部为重复 API（重复 {duplicate_count} 个）")
+            interaction_for(self, messagebox).showinfo("提示", f"{source_name}没有新增账号，全部为重复 API（重复 {duplicate_count} 个）")
         return len(deduped_accounts)
     def record_withdraw(self, index, api_key, address, amount):
         api_key_masked = mask_api_key(api_key)
@@ -519,7 +517,7 @@ class ExchangeAppAccountsMixin(object):
             }
     def export_total_asset_csv(self):
         if not self.total_asset_results:
-            messagebox.showinfo("提示", "当前没有可导出的总资产结果，请先运行一次“批量查询总资产”")
+            interaction_for(self, messagebox).showinfo("提示", "当前没有可导出的总资产结果，请先运行一次“批量查询总资产”")
             return
 
         path = filedialog.asksaveasfilename(
@@ -546,10 +544,10 @@ class ExchangeAppAccountsMixin(object):
                     ])
 
             logger.info("总资产 CSV 已导出到：%s", path)
-            messagebox.showinfo("成功", f"总资产 CSV 已导出到：\n{path}")
+            interaction_for(self, messagebox).showinfo("成功", f"总资产 CSV 已导出到：\n{path}")
         except Exception as e:
             logger.error("导出总资产 CSV 失败: %s", e)
-            messagebox.showerror("错误", "导出总资产 CSV 失败: %s" % e)
+            interaction_for(self, messagebox).showerror("错误", "导出总资产 CSV 失败: %s" % e)
     @staticmethod
     def _normalize_account_network_text(value: str, *, fallback: str = WITHDRAW_NETWORK_DEFAULT) -> str:
         text = str(value or "").strip().upper()
@@ -661,7 +659,7 @@ class ExchangeAppAccountsMixin(object):
                 logger.info("已加载交易所账号列表：%s（共 %d 个）", store.file_path, len(store.accounts))
         except Exception as exc:
             logger.error("加载交易所账号列表失败: %s", exc)
-            messagebox.showwarning("提示", f"交易所账号列表加载失败：{exc}")
+            interaction_for(self, messagebox).showwarning("提示", f"交易所账号列表加载失败：{exc}")
         finally:
             self._loading_accounts = False
     def _reindex_accounts(self):
@@ -811,7 +809,7 @@ class ExchangeAppAccountsMixin(object):
         net = self.acc_network_var.get().strip() or WITHDRAW_NETWORK_DEFAULT
 
         if not key or not secret or not addr:
-            messagebox.showerror("错误", "请完整填写：API KEY / SECRET / 提现地址")
+            interaction_for(self, messagebox).showerror("错误", "请完整填写：API KEY / SECRET / 提现地址")
             return
 
         self._append_account_row(key, secret, addr, net)
@@ -826,7 +824,7 @@ class ExchangeAppAccountsMixin(object):
         selected_count = len(selected_accounts)
         logger.info("当前选中账号 %d 个，准备删除", selected_count)
         if selected_count <= 0:
-            messagebox.showinfo("提示", "请至少勾选一个账号")
+            interaction_for(self, messagebox).showinfo("提示", "请至少勾选一个账号")
             return
         removed_count = self._delete_accounts(
             selected_accounts,
@@ -849,7 +847,7 @@ class ExchangeAppAccountsMixin(object):
             return 0
         if require_confirm:
             text = str(confirm_text or "").strip() or f"确认删除 {len(targets)} 个账号吗？"
-            if not messagebox.askyesno(confirm_title, text):
+            if not interaction_for(self, messagebox).askyesno(confirm_title, text):
                 return 0
         current_context = getattr(self, "_context_account", None)
         target_ids = {id(acc) for acc in targets}
@@ -922,7 +920,7 @@ class ExchangeAppAccountsMixin(object):
         btn.config(text="取消全选" if all_selected else "全选")
     def export_accounts(self):
         if not self.accounts:
-            messagebox.showinfo("提示", "当前账号列表为空，无需导出")
+            interaction_for(self, messagebox).showinfo("提示", "当前账号列表为空，无需导出")
             return
 
         path = filedialog.asksaveasfilename(
@@ -945,10 +943,10 @@ class ExchangeAppAccountsMixin(object):
             ]
             atomic_write_private_text(path, "\n".join(lines) + "\n")
             logger.info("账号列表已导出到文件：%s", path)
-            messagebox.showinfo("成功", f"账号列表已导出到：\n{path}")
+            interaction_for(self, messagebox).showinfo("成功", f"账号列表已导出到：\n{path}")
         except Exception as e:
             logger.error("导出账号列表失败: %s", e)
-            messagebox.showerror("错误", "导出账号列表失败: %s" % e)
+            interaction_for(self, messagebox).showerror("错误", "导出账号列表失败: %s" % e)
     def import_accounts(self):
         path = filedialog.askopenfilename(
             title="导入账号列表文件",
@@ -968,12 +966,12 @@ class ExchangeAppAccountsMixin(object):
             self._import_accounts_from_text(raw, "文件")
         except Exception as e:
             logger.error("导入账号列表失败: %s", e)
-            messagebox.showerror("错误", "导入账号列表失败: %s" % e)
+            interaction_for(self, messagebox).showerror("错误", "导入账号列表失败: %s" % e)
     def import_accounts_from_clipboard(self):
         try:
             raw = self.clipboard_get()
         except tk.TclError:
-            messagebox.showerror("错误", "剪贴板内容不可用或为空")
+            interaction_for(self, messagebox).showerror("错误", "剪贴板内容不可用或为空")
             return
 
         self._import_accounts_from_text(raw, "剪贴板")

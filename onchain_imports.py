@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from tkinter import messagebox
+
 from app_defaults import (
     ONCHAIN_CONFIRM_TIMEOUT_SECONDS_DEFAULT,
     ONCHAIN_NONCE_WINDOW_DEFAULT,
@@ -10,17 +15,9 @@ from app_defaults import (
     ONCHAIN_RECEIPT_POLL_INTERVAL_SECONDS_DEFAULT,
     ONCHAIN_RECEIPT_RETRY_COUNT_DEFAULT,
 )
+from app_paths import ONCHAIN_DATA_FILE
+from core_models import OnchainPairEntry, OnchainSettings
 from secret_box import atomic_write_private_text
-from page_onchain_base import (
-    Decimal,
-    InvalidOperation,
-    ONCHAIN_DATA_FILE,
-    OnchainPairEntry,
-    OnchainSettings,
-    Path,
-    messagebox,
-    re,
-)
 
 
 class OnchainImportMixin(object):

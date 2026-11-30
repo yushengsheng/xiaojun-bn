@@ -204,6 +204,35 @@ def _save_authenticated_config(path: Path, payload: object, encoding: str = "utf
     )
 
 
+def _read_text_snapshot(path: Path) -> str | None:
+    # A backup-only configuration still contains recoverable previous state.
+    if not path.exists():
+        path = _config_backup_path(path)
+    if not path.exists():
+        return None
+    return path.read_text(encoding="utf-8")
+
+
+def _restore_text_snapshot(path: Path, snapshot: str | None) -> None:
+    if snapshot is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            path.with_name(f"{path.name}{CONFIG_BACKUP_SUFFIX}").unlink()
+        except FileNotFoundError:
+            pass
+        return
+    _atomic_write_text_with_backup(path, snapshot, encoding="utf-8")
+
+
+def _require_dict_payload(raw: object) -> None:
+    if isinstance(raw, dict):
+        return
+    raise RuntimeError("配置文件结构无效")
+
+
 def _load_authenticated_config(path: Path, *, validator: Callable[[object], None] | None = None) -> tuple[object, bool]:
     return _load_json_with_backup(
         path,

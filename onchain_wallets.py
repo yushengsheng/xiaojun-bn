@@ -3,21 +3,13 @@
 
 from __future__ import annotations
 
+import tkinter as tk
 from time import perf_counter
+from tkinter import BOTH, END, LEFT, RIGHT, VERTICAL, messagebox, ttk
 
 from secret_box import atomic_write_private_text
-from page_onchain_base import (
-    BOTH,
-    END,
-    LEFT,
-    RIGHT,
-    VERTICAL,
-    bind_paste_shortcuts,
-    merge_column_values,
-    messagebox,
-    tk,
-    ttk,
-)
+from shared_utils import bind_paste_shortcuts
+from table_import_utils import merge_column_values
 
 
 class OnchainWalletMixin(object):

@@ -7,10 +7,9 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from app_paths import STRATEGY_CONFIG_FILE
-from exchange_app_base import _atomic_write_config_json, _load_authenticated_config, _require_dict_payload
 from exchange_auto_ladder import AutoLadderSettings, export_auto_ladder_settings, import_auto_ladder_settings
 from exchange_logging import logger
-from stores import config_or_backup_exists
+from stores import _load_authenticated_config, _require_dict_payload, _save_authenticated_config, config_or_backup_exists
 
 
 AUTO_LADDER_CONFIG_FILE = STRATEGY_CONFIG_FILE.with_name("auto_ladder_settings.json")
@@ -149,7 +148,7 @@ class ExchangeAppAutoLadderMixin:
         def save_and_run() -> None:
             try:
                 updated = AutoLadderSettings.parse({name: variable.get() for name, variable in variables.items()})
-                _atomic_write_config_json(AUTO_LADDER_CONFIG_FILE, updated.as_dict())
+                _save_authenticated_config(AUTO_LADDER_CONFIG_FILE, updated.as_dict())
                 self.auto_ladder_settings_store.replace(updated)
             except Exception as exc:
                 logger.error("保存自动分仓设置失败：%s", exc)

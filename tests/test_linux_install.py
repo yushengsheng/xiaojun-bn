@@ -250,6 +250,8 @@ root=Path(args.source).parents[1]
             names = {m.name for m in members}
             self.assertIn('linux_exchange/install.py', names)
             self.assertIn('linux_exchange/uninstall.py', names)
+            self.assertIn('exchange_interaction.py', names)
+            self.assertIn('ARCHITECTURE.md', names)
             self.assertIn('bin/sing-box', names)
             self.assertFalse(any(p.startswith(('data/', '.linux-tests/', '.venv/', '.git/')) for p in names))
             manifest = json.load(archive.extractfile('linux-release-manifest.json'))

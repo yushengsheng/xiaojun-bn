@@ -9,7 +9,7 @@ import logging
 import queue
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from tkinter import messagebox
 from uuid import uuid4
@@ -2184,6 +2184,14 @@ class _RelayBatchItem:
     final_amount_text: str = ""
     failed: bool = False
     failure_reason: str = ""
+    _last_forward_gas_fee_wei: int = field(default=0, init=False, repr=False, compare=False)
+    _auto_sweep_value_wei: int = field(default=0, init=False, repr=False, compare=False)
+    _auto_sweep_pending: bool = field(default=False, init=False, repr=False, compare=False)
+    _auto_sweep_submission_attempted: bool = field(default=False, init=False, repr=False, compare=False)
+    _auto_sweep_target: str = field(default="", init=False, repr=False, compare=False)
+    _auto_sweep_txid: str = field(default="", init=False, repr=False, compare=False)
+    _auto_sweep_nonce: int | None = field(default=None, init=False, repr=False, compare=False)
+    _auto_sweep_submitted_value_wei: int = field(default=0, init=False, repr=False, compare=False)
 
     @property
     def relay_addr(self) -> str:
@@ -2586,7 +2594,7 @@ def _relay_simple_stage(
             stored_nonce = _tx_nonce_value(_relay_record_txid(item, nonce_attr))
             nonce = stored_nonce if stored_nonce is not None else owner.client.get_nonce(params.network, item.relay_addr)
             txid = submit_one(item, nonce)
-            item.gas_fee_wei += int(getattr(item, "_last_forward_gas_fee_wei", 0) or 0)
+            item.gas_fee_wei += int(item._last_forward_gas_fee_wei or 0)
             _relay_update_item_record(
                 owner,
                 item,
@@ -2697,8 +2705,8 @@ def _relay_prepare_items(
 
 
 def _relay_auto_sweep_incomplete(owner, item: _RelayBatchItem, target: str, exc: object) -> None:
-    setattr(item, "_auto_sweep_pending", False)
-    uncertain = bool(getattr(item, "_auto_sweep_submission_attempted", False)) and "receipt status=0" not in str(exc)
+    item._auto_sweep_pending = False
+    uncertain = bool(item._auto_sweep_submission_attempted) and "receipt status=0" not in str(exc)
     resolution = "recovery_pending" if uncertain else "manual"
     _relay_dispatch_recovery_status(owner, item, "submitted" if uncertain else "incomplete", f"回收{'待确认' if uncertain else '待处理'}：{exc}")
     try:
@@ -2709,12 +2717,12 @@ def _relay_auto_sweep_incomplete(owner, item: _RelayBatchItem, target: str, exc:
 
 
 def _relay_confirm_auto_sweep(owner, params: WithdrawRuntimeParams, item: _RelayBatchItem) -> None:
-    if not bool(getattr(item, "_auto_sweep_pending", False)):
+    if not bool(item._auto_sweep_pending):
         return
-    target = str(getattr(item, "_auto_sweep_target", "") or "").strip()
-    txid = str(getattr(item, "_auto_sweep_txid", "") or "").strip()
-    nonce = getattr(item, "_auto_sweep_nonce", None)
-    sweep_value = max(0, int(getattr(item, "_auto_sweep_submitted_value_wei", 0) or 0))
+    target = str(item._auto_sweep_target or "").strip()
+    txid = str(item._auto_sweep_txid or "").strip()
+    nonce = item._auto_sweep_nonce
+    sweep_value = max(0, int(item._auto_sweep_submitted_value_wei or 0))
     try:
         receipt = _wait_for_receipt_success(
             owner,
@@ -2734,8 +2742,8 @@ def _relay_confirm_auto_sweep(owner, params: WithdrawRuntimeParams, item: _Relay
             sweep_resolution="confirmed",
             last_error="",
         )
-        setattr(item, "_auto_sweep_pending", False)
-        setattr(item, "_auto_sweep_value_wei", sweep_value)
+        item._auto_sweep_pending = False
+        item._auto_sweep_value_wei = sweep_value
         recovered_text = owner._gas_fee_amount_text(params.network, sweep_value)
         _relay_dispatch_recovery_status(owner, item, "success", f"回收{recovered_text}")
         owner._dispatch_ui(lambda m=f"{item.prefix} 中转原生币回收成功：to={owner._mask(target, head=8, tail=6)}，金额={recovered_text}，txid={txid}": owner.log(m))
@@ -2751,9 +2759,9 @@ def _relay_submit_auto_sweep(
     *,
     confirm_receipt: bool = True,
 ) -> None:
-    setattr(item, "_auto_sweep_value_wei", 0)
-    setattr(item, "_auto_sweep_pending", False)
-    setattr(item, "_auto_sweep_submission_attempted", False)
+    item._auto_sweep_value_wei = 0
+    item._auto_sweep_pending = False
+    item._auto_sweep_submission_attempted = False
     try:
         native_balance = owner.client.get_balance_wei(params.network, item.relay_addr)
         gas_price = owner.client.get_gas_price_wei(params.network)
@@ -2781,7 +2789,7 @@ def _relay_submit_auto_sweep(
         _relay_flush_record_writes(owner)
 
         def submit_prepared():
-            setattr(item, "_auto_sweep_submission_attempted", True)
+            item._auto_sweep_submission_attempted = True
             return owner.client.submit_prepared_transaction(
                 params.network, prepared, source_address=item.relay_addr, nonce=nonce,
                 recovery_timeout_seconds=_broadcast_recovery_timeout_seconds(params),
@@ -2797,11 +2805,11 @@ def _relay_submit_auto_sweep(
         if txid.lower() != str(prepared.tx_hash).lower():
             raise RuntimeError("RPC 返回的交易编号与本次回收签名不符")
         item.gas_fee_wei += gas_cost
-        setattr(item, "_auto_sweep_target", target)
-        setattr(item, "_auto_sweep_txid", txid)
-        setattr(item, "_auto_sweep_nonce", nonce)
-        setattr(item, "_auto_sweep_submitted_value_wei", sweep_value)
-        setattr(item, "_auto_sweep_pending", True)
+        item._auto_sweep_target = target
+        item._auto_sweep_txid = txid
+        item._auto_sweep_nonce = nonce
+        item._auto_sweep_submitted_value_wei = sweep_value
+        item._auto_sweep_pending = True
         _relay_dispatch_recovery_status(owner, item, "submitted", "回收已提交")
         owner._dispatch_ui(lambda m=f"{item.prefix} 中转原生币回收已提交，等待receipt确认：to={owner._mask(target, head=8, tail=6)}，txid={txid}": owner.log(m))
         if confirm_receipt:
@@ -3205,7 +3213,7 @@ def run_relay_batch(owner, jobs_data: list[tuple[str, str, str]], params: Withdr
                 if forward_units <= 0:
                     raise RuntimeError("中转钱包原生币余额不足，无法完成第二跳转账")
                 item.final_amount_text = owner._decimal_to_text(owner._units_to_amount(forward_units, params.token_decimals))
-                setattr(item, "_last_forward_gas_fee_wei", gas_cost)
+                item._last_forward_gas_fee_wei = gas_cost
                 return _relay_submit_with_retry(
                     owner,
                     params,
@@ -3256,7 +3264,7 @@ def run_relay_batch(owner, jobs_data: list[tuple[str, str, str]], params: Withdr
                     item.target,
                     item.value_units,
                 )
-                setattr(item, "_last_forward_gas_fee_wei", gas_price * gas_limit)
+                item._last_forward_gas_fee_wei = gas_price * gas_limit
                 item.final_amount_text = item.amount_text
                 return _relay_submit_with_retry(
                     owner,
@@ -3348,7 +3356,7 @@ def run_relay_batch(owner, jobs_data: list[tuple[str, str, str]], params: Withdr
                 _relay_flush_record_writes(owner)
                 sweep_confirm_items = [
                     item for item in sweep_items
-                    if bool(getattr(item, "_auto_sweep_pending", False))
+                    if bool(item._auto_sweep_pending)
                 ]
                 _relay_run_parallel(owner, sweep_confirm_items, params.threads, lambda item: _relay_confirm_auto_sweep(owner, params, item))
                 _relay_flush_record_writes(owner)
@@ -3378,7 +3386,7 @@ def run_relay_batch(owner, jobs_data: list[tuple[str, str, str]], params: Withdr
                     recovery_totals,
                     native_symbol,
                     18,
-                    int(getattr(item, "_auto_sweep_value_wei", 0) or 0),
+                    int(item._auto_sweep_value_wei or 0),
                 )
         balance_totals = _relay_asset_totals_merge(transfer_totals, recovery_totals)
         balance_text = _relay_asset_totals_text(owner, balance_totals)

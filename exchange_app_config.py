@@ -2,20 +2,18 @@
 # -*- coding: utf-8 -*-
 
 from __future__ import annotations
+from exchange_interaction import interaction_for
 
-from exchange_app_base import (
+from exchange_constants import (
     BNB_FEE_STOP_DEFAULT,
     BNB_TOPUP_AMOUNT_DEFAULT,
-    BinanceClient,
     EARN_AMOUNT_DEFAULT,
     EARN_AMOUNT_ALL_DEFAULT,
     EARN_AUTO_SUBSCRIBE_DEFAULT,
     EARN_ASSET_DEFAULT,
-    EXCHANGE_PROXY_CONFIG_FILE,
     EXCHANGE_PROXY_DEFAULT,
     EXCHANGE_RATE_LIMIT_WAIT_SECONDS_DEFAULT,
     EXCHANGE_USE_CONFIG_PROXY_DEFAULT,
-    ExchangeProxyRuntime,
     FUTURES_AMOUNT_DEFAULT,
     FUTURES_LEVERAGE_DEFAULT,
     FUTURES_MARGIN_TYPE_DEFAULT,
@@ -34,10 +32,8 @@ from exchange_app_base import (
     PREMIUM_ORDER_COUNT_DEFAULT,
     PREMIUM_PARTIAL_FILL_DEFAULT,
     REPRICE_THRESHOLD_DEFAULT,
-    SECRET_BOX,
     SPOT_ROUNDS_DEFAULT,
     SPOT_SYMBOL_DEFAULT,
-    STRATEGY_CONFIG_FILE,
     TRADE_ACCOUNT_TYPE_DEFAULT,
     TRADE_ACCOUNT_TYPE_FUTURES,
     TRADE_MODE_CONVERT,
@@ -47,15 +43,20 @@ from exchange_app_base import (
     WITHDRAW_COIN_DEFAULT,
     WITHDRAW_FEE_BUFFER_DEFAULT,
     WITHDRAW_NETWORK_DEFAULT,
-    _atomic_write_config_json,
-    config_or_backup_exists,
-    _load_authenticated_config,
+)
+from exchange_binance_client import BinanceClient
+from app_paths import EXCHANGE_PROXY_CONFIG_FILE, STRATEGY_CONFIG_FILE
+from exchange_proxy_runtime import ExchangeProxyRuntime
+from secret_box import SECRET_BOX
+from stores import (
+    _save_authenticated_config,
     _read_text_snapshot,
     _require_dict_payload,
     _restore_text_snapshot,
-    logger,
-    messagebox,
 )
+from stores import config_or_backup_exists, _load_authenticated_config
+from exchange_logging import logger
+from tkinter import messagebox
 from sensitive_data import redact_sensitive_text
 from system_proxy import refresh_system_proxy_cache, system_proxy_map
 from exchange_app_stocks import stock_payload
@@ -352,8 +353,8 @@ class ExchangeAppConfigMixin(object):
             strategy_snapshot = _read_text_snapshot(STRATEGY_CONFIG_FILE)
             proxy_snapshot = _read_text_snapshot(EXCHANGE_PROXY_CONFIG_FILE)
             try:
-                _atomic_write_config_json(STRATEGY_CONFIG_FILE, payload)
-                _atomic_write_config_json(EXCHANGE_PROXY_CONFIG_FILE, proxy_payload)
+                _save_authenticated_config(STRATEGY_CONFIG_FILE, payload)
+                _save_authenticated_config(EXCHANGE_PROXY_CONFIG_FILE, proxy_payload)
             except Exception:
                 try:
                     _restore_text_snapshot(STRATEGY_CONFIG_FILE, strategy_snapshot)
@@ -362,12 +363,12 @@ class ExchangeAppConfigMixin(object):
                     logger.error("保存配置回滚失败: %s", rollback_exc)
                 raise
             logger.info("策略配置已保存到：%s", STRATEGY_CONFIG_FILE)
-            messagebox.showinfo("成功", f"策略配置已保存到：\n{STRATEGY_CONFIG_FILE}")
+            interaction_for(self, messagebox).showinfo("成功", f"策略配置已保存到：\n{STRATEGY_CONFIG_FILE}")
         except (ValueError, RuntimeError) as e:
-            messagebox.showerror("错误", str(e) or "配置格式不正确，请检查交易模式、轮次、溢价、笔数、追加挂单、剩余bnb手续费和超时时间")
+            interaction_for(self, messagebox).showerror("错误", str(e) or "配置格式不正确，请检查交易模式、轮次、溢价、笔数、追加挂单、剩余bnb手续费和超时时间")
         except Exception as e:
             logger.error("保存策略配置失败: %s", e)
-            messagebox.showerror("错误", "保存策略配置失败: %s" % e)
+            interaction_for(self, messagebox).showerror("错误", "保存策略配置失败: %s" % e)
     def _save_exchange_proxy_config_only(
         self,
         payload: dict[str, object] | None = None,
@@ -376,7 +377,7 @@ class ExchangeAppConfigMixin(object):
     ) -> None:
         if payload is None:
             payload = self._exchange_proxy_config_payload(state=state)
-        _atomic_write_config_json(EXCHANGE_PROXY_CONFIG_FILE, payload)
+        _save_authenticated_config(EXCHANGE_PROXY_CONFIG_FILE, payload)
     def _proxy_config_from_payload(self, raw: object) -> tuple[str, bool]:
         if not isinstance(raw, dict):
             return "", False
@@ -528,4 +529,4 @@ class ExchangeAppConfigMixin(object):
             logger.info("已加载策略配置：%s", STRATEGY_CONFIG_FILE)
         except Exception as e:
             logger.error("加载策略配置失败: %s", e)
-            messagebox.showwarning("提示", f"策略配置加载失败：{e}")
+            interaction_for(self, messagebox).showwarning("提示", f"策略配置加载失败：{e}")

@@ -1,5 +1,6 @@
 """Small stock-only UI and execution entrypoints."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from exchange_interaction import interaction_for
 import threading
 from tkinter import messagebox, ttk
 import tkinter as tk
@@ -31,7 +32,7 @@ def build_stock_row(owner, parent):
 class ExchangeAppStocksMixin:
     def open_stock_settings(self):
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "请在任务结束后修改股票设置")
+            interaction_for(self, messagebox).showinfo("提示", "请在任务结束后修改股票设置")
             return
         window = tk.Toplevel(self)
         window.title("股票交易设置")
@@ -49,7 +50,7 @@ class ExchangeAppStocksMixin:
             try:
                 StockSettings.parse(raw)
             except (ValueError, RuntimeError) as exc:
-                messagebox.showerror("错误", str(exc), parent=window)
+                interaction_for(self, messagebox).showerror("错误", str(exc), parent=window)
                 return
             for key, var in pending.items():
                 self.stock_vars[key].set(var.get())
@@ -59,10 +60,10 @@ class ExchangeAppStocksMixin:
     def start_stock_tasks(self, accounts=None, *, raw=None, require_confirm=True):
         from exchange_strategy import CombinedStopEvent
         if self.worker_thread and self.worker_thread.is_alive():
-            messagebox.showinfo("提示", "已有任务在运行中")
+            interaction_for(self, messagebox).showinfo("提示", "已有任务在运行中")
             return
         if self._pending_cleanup_snapshot():
-            messagebox.showinfo("提示", "存在待清理任务，请先点击停止完成清理")
+            interaction_for(self, messagebox).showinfo("提示", "存在待清理任务，请先点击停止完成清理")
             return
         batch = accounts is not None
         selected = list(accounts) if batch else [{"api_key": self.api_key_var.get().strip(), "api_secret": self.api_secret_var.get().strip()}]
@@ -75,9 +76,9 @@ class ExchangeAppStocksMixin:
                 raise ValueError("同一API账号不能同时执行多个股票任务")
             rate_wait = self._rate_limit_wait_seconds_value()
         except (ValueError, RuntimeError) as exc:
-            messagebox.showerror("错误", str(exc))
+            interaction_for(self, messagebox).showerror("错误", str(exc))
             return
-        if batch and require_confirm and not messagebox.askyesno("执行股票交易", f"对{len(selected)}个账号执行 {settings.symbol} 自动限价 {settings.rounds}轮。\n买入=卖一+1步长；卖出=买一-1步长。\n开始前将现货可用USDC全部划转到资金账户，所有轮次使用资金账户。\n每轮金额：{settings.amount or '全部任务可用资金'}；不兑换USDT，不自动提现。"):
+        if batch and require_confirm and not interaction_for(self, messagebox).askyesno("执行股票交易", f"对{len(selected)}个账号执行 {settings.symbol} 自动限价 {settings.rounds}轮。\n买入=卖一+1步长；卖出=买一-1步长。\n开始前将现货可用USDC全部划转到资金账户，所有轮次使用资金账户。\n每轮金额：{settings.amount or '全部任务可用资金'}；不兑换USDT，不自动提现。"):
             return
         self.stop_event = threading.Event()
         gate = SharedRateLimitGate(rate_wait, stop_event=self.stop_event)

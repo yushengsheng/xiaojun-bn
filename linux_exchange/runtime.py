@@ -13,58 +13,66 @@ import time
 from collections import deque
 from pathlib import Path
 
-import exchange_app_base as base
+from app_defaults import EXCHANGE_USDT_TIMEOUT_SECONDS_DEFAULT
+from app_paths import (
+    DATA_FILE, EXCHANGE_OPERATION_JOURNAL_FILE, STRATEGY_CONFIG_FILE,
+    TOTAL_ASSET_RESULT_FILE, WITHDRAW_SUCCESS_FILE,
+)
+import exchange_constants as constants
 from exchange_app_accounts import ExchangeAppAccountsMixin
 from exchange_app_batch import ExchangeAppBatchMixin
 from exchange_app_config import ExchangeAppConfigMixin
 from exchange_app_stocks import ExchangeAppStocksMixin
 from exchange_auto_ladder import AutoLadderSettings, AutoLadderSettingsStore
 from exchange_controller import ExchangeController
+from exchange_logging import logger
+from exchange_proxy_runtime import ExchangeProxyRuntime
 from exchange_settings import delay_value, parse_trade_mode_settings, rate_limit_wait_seconds_value
 from exchange_stocks import STOCK_FIELDS
 from shared_utils import start_ui_bridge, stop_ui_bridge
-from stores import _save_authenticated_config, _load_authenticated_config
+from operation_journal import OperationJournal
+from stores import AccountStore, config_or_backup_exists, _save_authenticated_config, _load_authenticated_config
 
 
 FIELD_SPECS = [
-    ("trade_account_type", "交易类型", "TRADE_ACCOUNT_TYPE_DEFAULT", "TRADE_ACCOUNT_TYPE_OPTIONS"),
-    ("trade_mode", "现货交易模式", "TRADE_MODE_DEFAULT", "TRADE_MODE_OPTIONS"),
-    ("spot_symbol", "现货交易对", "SPOT_SYMBOL_DEFAULT", None),
-    ("spot_rounds", "现货轮次", "SPOT_ROUNDS_DEFAULT", None),
-    ("market_stop_mode", "市价停止方式", "MARKET_STOP_MODE_DEFAULT", "MARKET_STOP_MODE_OPTIONS"),
-    ("market_stagger_enabled", "市价交错执行", "MARKET_STAGGER_ENABLED_DEFAULT", None),
-    ("premium_delta", "溢价差额", "PREMIUM_DELTA_DEFAULT", None),
-    ("premium_order_count", "溢价挂单数量", "PREMIUM_ORDER_COUNT_DEFAULT", None),
-    ("premium_append_threshold", "补单阈值", "PREMIUM_APPEND_THRESHOLD_DEFAULT", None),
-    ("premium_partial_fill", "允许部分成交", "PREMIUM_PARTIAL_FILL_DEFAULT", None),
-    ("bnb_fee_stop", "剩余 BNB 停止阈值", "BNB_FEE_STOP_DEFAULT", None),
-    ("bnb_topup_amount", "预购 BNB 金额", "BNB_TOPUP_AMOUNT_DEFAULT", None),
-    ("reprice_threshold", "改价阈值", "REPRICE_THRESHOLD_DEFAULT", None),
-    ("ladder_layout", "分仓布局", "LADDER_LAYOUT_DEFAULT", "LADDER_LAYOUT_OPTIONS"),
-    ("ladder_min_pool_notional", "最小资金池", "LADDER_MIN_POOL_NOTIONAL_DEFAULT", None),
-    ("ladder_sell_premium_enabled", "分仓卖出溢价", "LADDER_SELL_PREMIUM_ENABLED_DEFAULT", None),
-    ("ladder_sell_premium", "分仓卖出溢价金额", "LADDER_SELL_PREMIUM_DEFAULT", None),
-    ("futures_symbol", "合约交易对", "FUTURES_SYMBOL_DEFAULT", None),
-    ("futures_rounds", "合约轮次", "FUTURES_ROUNDS_DEFAULT", None),
-    ("futures_amount", "合约金额", "FUTURES_AMOUNT_DEFAULT", None),
-    ("futures_leverage", "合约杠杆", "FUTURES_LEVERAGE_DEFAULT", None),
-    ("futures_margin_type", "保证金模式", "FUTURES_MARGIN_TYPE_DEFAULT", "FUTURES_MARGIN_TYPE_OPTIONS"),
-    ("futures_side", "合约方向", "FUTURES_SIDE_DEFAULT", "FUTURES_SIDE_OPTIONS"),
-    ("earn_asset", "理财币种", "EARN_ASSET_DEFAULT", None),
-    ("earn_amount", "理财金额", "EARN_AMOUNT_DEFAULT", None),
-    ("earn_amount_all", "理财使用全部余额", "EARN_AMOUNT_ALL_DEFAULT", None),
-    ("earn_auto_subscribe", "理财自动申购", "EARN_AUTO_SUBSCRIBE_DEFAULT", None),
-    ("withdraw_coin", "提现币种", "WITHDRAW_COIN_DEFAULT", "WITHDRAW_COIN_OPTIONS"),
-    ("withdraw_buffer", "提现预留", "WITHDRAW_FEE_BUFFER_DEFAULT", None),
+    ("trade_account_type", "交易类型", constants.TRADE_ACCOUNT_TYPE_DEFAULT, constants.TRADE_ACCOUNT_TYPE_OPTIONS),
+    ("trade_mode", "现货交易模式", constants.TRADE_MODE_DEFAULT, constants.TRADE_MODE_OPTIONS),
+    ("spot_symbol", "现货交易对", constants.SPOT_SYMBOL_DEFAULT, None),
+    ("spot_rounds", "现货轮次", constants.SPOT_ROUNDS_DEFAULT, None),
+    ("market_stop_mode", "市价停止方式", constants.MARKET_STOP_MODE_DEFAULT, constants.MARKET_STOP_MODE_OPTIONS),
+    ("market_stagger_enabled", "市价交错执行", constants.MARKET_STAGGER_ENABLED_DEFAULT, None),
+    ("premium_delta", "溢价差额", constants.PREMIUM_DELTA_DEFAULT, None),
+    ("premium_order_count", "溢价挂单数量", constants.PREMIUM_ORDER_COUNT_DEFAULT, None),
+    ("premium_append_threshold", "补单阈值", constants.PREMIUM_APPEND_THRESHOLD_DEFAULT, None),
+    ("premium_partial_fill", "允许部分成交", constants.PREMIUM_PARTIAL_FILL_DEFAULT, None),
+    ("bnb_fee_stop", "剩余 BNB 停止阈值", constants.BNB_FEE_STOP_DEFAULT, None),
+    ("bnb_topup_amount", "预购 BNB 金额", constants.BNB_TOPUP_AMOUNT_DEFAULT, None),
+    ("reprice_threshold", "改价阈值", constants.REPRICE_THRESHOLD_DEFAULT, None),
+    ("ladder_layout", "分仓布局", constants.LADDER_LAYOUT_DEFAULT, constants.LADDER_LAYOUT_OPTIONS),
+    ("ladder_min_pool_notional", "最小资金池", constants.LADDER_MIN_POOL_NOTIONAL_DEFAULT, None),
+    ("ladder_sell_premium_enabled", "分仓卖出溢价", constants.LADDER_SELL_PREMIUM_ENABLED_DEFAULT, None),
+    ("ladder_sell_premium", "分仓卖出溢价金额", constants.LADDER_SELL_PREMIUM_DEFAULT, None),
+    ("futures_symbol", "合约交易对", constants.FUTURES_SYMBOL_DEFAULT, None),
+    ("futures_rounds", "合约轮次", constants.FUTURES_ROUNDS_DEFAULT, None),
+    ("futures_amount", "合约金额", constants.FUTURES_AMOUNT_DEFAULT, None),
+    ("futures_leverage", "合约杠杆", constants.FUTURES_LEVERAGE_DEFAULT, None),
+    ("futures_margin_type", "保证金模式", constants.FUTURES_MARGIN_TYPE_DEFAULT, constants.FUTURES_MARGIN_TYPE_OPTIONS),
+    ("futures_side", "合约方向", constants.FUTURES_SIDE_DEFAULT, constants.FUTURES_SIDE_OPTIONS),
+    ("earn_asset", "理财币种", constants.EARN_ASSET_DEFAULT, None),
+    ("earn_amount", "理财金额", constants.EARN_AMOUNT_DEFAULT, None),
+    ("earn_amount_all", "理财使用全部余额", constants.EARN_AMOUNT_ALL_DEFAULT, None),
+    ("earn_auto_subscribe", "理财自动申购", constants.EARN_AUTO_SUBSCRIBE_DEFAULT, None),
+    ("withdraw_coin", "提现币种", constants.WITHDRAW_COIN_DEFAULT, constants.WITHDRAW_COIN_OPTIONS),
+    ("withdraw_buffer", "提现预留", constants.WITHDRAW_FEE_BUFFER_DEFAULT, None),
     ("enable_withdraw", "交易后自动提现", None, None),
     ("max_threads", "账号并发数", None, None),
     ("min_delay", "最小随机延迟（毫秒）", None, None),
     ("max_delay", "最大随机延迟（毫秒）", None, None),
-    ("usdt_timeout", "到账等待超时（秒）", "EXCHANGE_USDT_TIMEOUT_SECONDS_DEFAULT", None),
-    ("rate_limit_wait", "API 限流等待（秒）", "EXCHANGE_RATE_LIMIT_WAIT_SECONDS_DEFAULT", None),
-    ("acc_network", "默认提现网络", "WITHDRAW_NETWORK_DEFAULT", "WITHDRAW_NETWORK_OPTIONS"),
-    ("exchange_proxy", "代理地址或分享链接", "EXCHANGE_PROXY_DEFAULT", None),
-    ("use_exchange_config_proxy", "使用指定代理", "EXCHANGE_USE_CONFIG_PROXY_DEFAULT", None),
+    ("usdt_timeout", "到账等待超时（秒）", EXCHANGE_USDT_TIMEOUT_SECONDS_DEFAULT, None),
+    ("rate_limit_wait", "API 限流等待（秒）", constants.EXCHANGE_RATE_LIMIT_WAIT_SECONDS_DEFAULT, None),
+    ("acc_network", "默认提现网络", constants.WITHDRAW_NETWORK_DEFAULT, constants.WITHDRAW_NETWORK_OPTIONS),
+    ("exchange_proxy", "代理地址或分享链接", constants.EXCHANGE_PROXY_DEFAULT, None),
+    ("use_exchange_config_proxy", "使用指定代理", constants.EXCHANGE_USE_CONFIG_PROXY_DEFAULT, None),
 ]
 EXTRA_DEFAULTS = {"enable_withdraw": False, "max_threads": 4, "min_delay": "", "max_delay": ""}
 STOCK_LABELS = dict(symbol="股票代码", rounds="股票轮次", asset="股票支付币种", amount="股票每轮金额（留空全部）",
@@ -75,11 +83,11 @@ STOCK_LABELS = dict(symbol="股票代码", rounds="股票轮次", asset="股票�
 
 def field_schema():
     result = []
-    for name, label, constant, options in FIELD_SPECS:
-        default = getattr(base, constant) if constant else EXTRA_DEFAULTS[name]
+    for name, label, default, options in FIELD_SPECS:
+        default = default if default is not None else EXTRA_DEFAULTS[name]
         result.append(dict(name=name, label=label, default=default,
                            kind="boolean" if isinstance(default, bool) else "text",
-                           options=list(getattr(base, options)) if options else None))
+                           options=list(options) if options else None))
     for name, value in STOCK_FIELDS.items():
         result.append(dict(name="stock_" + name, label=STOCK_LABELS.get(name, name), default=value,
                            kind="text", options=None))
@@ -120,7 +128,8 @@ class ViewState(dict):
 
 class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
                        ExchangeAppAccountsMixin, ExchangeAppConfigMixin, ExchangeController):
-    def __init__(self):
+    def __init__(self, *, interaction):
+        self._exchange_interaction = interaction
         self.client = None
         self.worker_thread = None
         self.stop_event = None
@@ -165,18 +174,18 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
             setattr(self, name + "_var", Value(""))
         self.status_var = Value("状态：等待任务")
         self.exchange_batch_summary_var = Value("")
-        self.exchange_proxy_runtime = base.ExchangeProxyRuntime(base.STRATEGY_CONFIG_FILE.parent, "exchange")
+        self.exchange_proxy_runtime = ExchangeProxyRuntime(STRATEGY_CONFIG_FILE.parent, "exchange")
         self.exchange_proxy_runtime.cleanup_stale_runtime()
-        self.account_store = base.AccountStore(base.DATA_FILE)
-        self.exchange_operation_journal = base.OperationJournal(base.EXCHANGE_OPERATION_JOURNAL_FILE, fail_unconfirmed=True)
+        self.account_store = AccountStore(DATA_FILE)
+        self.exchange_operation_journal = OperationJournal(EXCHANGE_OPERATION_JOURNAL_FILE, fail_unconfirmed=True)
         self.auto_ladder_settings_store = AutoLadderSettingsStore()
-        self.settings_file = base.DATA_FILE.parent / "linux_settings.json"
-        self.config_update_file = base.DATA_FILE.parent / "linux_account_update.json"
+        self.settings_file = DATA_FILE.parent / "linux_settings.json"
+        self.config_update_file = DATA_FILE.parent / "linux_account_update.json"
         from config_transaction import recover
-        recover(self.config_update_file, [base.DATA_FILE, self.settings_file])
+        recover(self.config_update_file, [DATA_FILE, self.settings_file])
         self.settings = {f["name"]: f["default"] for f in field_schema()}
         self.account_meta = {}
-        if base.config_or_backup_exists(self.settings_file):
+        if config_or_backup_exists(self.settings_file):
             raw, _ = _load_authenticated_config(self.settings_file)
             self.settings.update(raw.get("settings", {}))
             self.account_meta = dict(raw.get("accounts", {}))
@@ -360,7 +369,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
             self.batch_redeem_flexible_earn(accounts, require_confirm=False)
         elif action == "earn_auto_subscribe":
             values = self._collect_trade_mode_settings(
-                trade_account_type_override=base.TRADE_ACCOUNT_TYPE_EARN,
+                trade_account_type_override=constants.TRADE_ACCOUNT_TYPE_EARN,
                 earn_amount_override="0", earn_amount_all_override=False,
                 earn_auto_subscribe_override=True)
             self.run_selected_accounts(accounts, trade_settings_override=values, require_confirm=False)
@@ -403,7 +412,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
             try:
                 callback(*args)
             except Exception:
-                base.logger.exception("Linux 状态回调失败")
+                logger.exception("Linux 状态回调失败")
 
     def winfo_exists(self):
         return True
@@ -443,12 +452,12 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
 
     def record_withdraw(self, *args):
         with self._result_file_lock:
-            self._rotate_result_file(base.WITHDRAW_SUCCESS_FILE)
+            self._rotate_result_file(WITHDRAW_SUCCESS_FILE)
             return ExchangeAppAccountsMixin.record_withdraw(self, *args)
 
     def record_total_asset(self, *args):
         with self._result_file_lock:
-            self._rotate_result_file(base.TOTAL_ASSET_RESULT_FILE)
+            self._rotate_result_file(TOTAL_ASSET_RESULT_FILE)
             return ExchangeAppAccountsMixin.record_total_asset(self, *args)
 
     def close_idle(self):
