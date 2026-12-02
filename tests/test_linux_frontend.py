@@ -1,6 +1,9 @@
 """Linux panel DOM contract and offline real-browser interaction smoke; no financial API calls."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import signal
@@ -11,8 +14,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "linux_exchange" / "static"
@@ -34,6 +41,59 @@ def browser_binary():
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" if sys.platform == "darwin" else None,
     ]
     return next((str(p) for p in candidates if p and Path(p).is_file()), None)
+
+
+@contextmanager
+def smoke_page_server(root):
+    # Keep page load pending until the asynchronous assertions have finished.
+    complete = threading.Event()
+    pixel = bytes.fromhex('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b')
+
+    class Handler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(root), **kwargs)
+
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path == '/__smoke_done__':
+                complete.set()
+                self.send_response(204)
+                self.end_headers()
+            elif self.path == '/__smoke_gate.gif':
+                if not complete.wait(15):
+                    self.send_error(408)
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/gif')
+                    self.send_header('Content-Length', str(len(pixel)))
+                    self.end_headers()
+                    self.wfile.write(pixel)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                super().do_GET()
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = False
+
+        def get_request(self):
+            connection, address = super().get_request()
+            connection.settimeout(1)
+            return connection, address
+
+    server = Server(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}/index.html'
+    finally:
+        complete.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 class LinuxFrontendTests(unittest.TestCase):
@@ -85,6 +145,7 @@ class LinuxFrontendTests(unittest.TestCase):
 const fakeState = JSON.parse(document.getElementById('fixture-state').textContent);
 const fakeSchema = JSON.parse(document.getElementById('fixture-schema').textContent);
 const errors = [];
+const signalSmokeComplete = window.fetch.bind(window);
 window.addEventListener('error', e => errors.push(e.message));
 window.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
 window.fetch = async (url, options) => {
@@ -95,8 +156,8 @@ window.fetch = async (url, options) => {
  return {ok:true,json:async()=>value};
 };
 window.EventSource = class { addEventListener() {} close() {} };
-function finish(result){let marker=document.createElement('meta');marker.id='smoke-result';marker.dataset.result=result;document.head.append(marker);}
-document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{
+function finish(result){let marker=parent.document.createElement('meta');marker.id='smoke-result';marker.dataset.result=result;parent.document.head.append(marker);signalSmokeComplete('/__smoke_done__');}
+window.addEventListener('load',()=>setTimeout(()=>{
  try {
   if(!document.getElementById('field-trade_mode'))throw Error('settings not rendered');
   if(document.getElementById('console').hidden)throw Error('console still hidden');
@@ -148,21 +209,25 @@ document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{
             html = html.replace('<link rel="stylesheet" href="/style.css">',
                                 '<link rel="stylesheet" href="style.css">')
             html = html.replace('<script defer src="/app.js"></script>', data + mock + '<script defer src="app.js"></script>')
-            page = root / "index.html"
-            page.write_text(html, encoding="utf-8")
+            (root / "app.html").write_text(html, encoding="utf-8")
+            (root / "index.html").write_text(
+                '<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">'
+                '<iframe src="app.html" style="width:100vw;height:100vh;border:0"></iframe>'
+                '<img src="/__smoke_gate.gif" alt="" hidden></body></html>', encoding="utf-8")
             command = [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
                        "--no-first-run", "--disable-background-networking", f"--user-data-dir={root / 'profile'}",
-                       "--virtual-time-budget=3000", "--dump-dom", page.as_uri()]
+                       "--dump-dom"]
             stdout, stderr = root / "chrome.stdout", root / "chrome.stderr"
-            with stdout.open("w+") as out, stderr.open("w+") as err:
-                process = subprocess.Popen(command, stdout=out, stderr=err, start_new_session=True)
+            with smoke_page_server(root) as page_url, stdout.open("w+") as out, stderr.open("w+") as err:
+                process = subprocess.Popen([*command, page_url], stdout=out, stderr=err, start_new_session=True)
                 try:
                     for _ in range(120):
                         if 'id="smoke-result"' in stdout.read_text(encoding="utf-8", errors="replace") or process.poll() is not None:
                             break
                         time.sleep(0.1)
                     else:
-                        self.fail("Chrome 未完成网页渲染；" + stderr.read_text(errors="replace")[-800:])
+                        self.fail("Chrome 未完成网页渲染；stdout=" + stdout.read_text(encoding="utf-8", errors="replace")[-1600:]
+                                  + "；stderr=" + stderr.read_text(encoding="utf-8", errors="replace")[-1600:])
                     exited = process.poll() is not None
                 finally:
                     # Some macOS Chrome builds keep the --dump-dom process alive
@@ -187,6 +252,95 @@ document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{
             match = re.search(r'<meta id="smoke-result" data-result="([^"]+)"', document)
             self.assertIsNotNone(match, document[-1600:] + diagnostics[-500:])
             self.assertEqual(match.group(1), "ok", diagnostics[-500:])
+
+    def test_smoke_server_waits_for_active_responses(self):
+        entered, release, closed = (threading.Event() for _ in range(3))
+        files, workers = [], []
+        copyfile = SimpleHTTPRequestHandler.copyfile
+
+        def hold_response(handler, source, target):
+            files.append(source)
+            workers.append(threading.current_thread())
+            entered.set()
+            release.wait(5)
+            copyfile(handler, source, target)
+
+        with tempfile.TemporaryDirectory(prefix='smoke-lifetime-') as tmp:
+            root = Path(tmp)
+            (root/'index.html').write_text('fixture', encoding='utf-8')
+            server = smoke_page_server(root)
+            url = server.__enter__()
+            client = HTTPConnection('127.0.0.1', urlsplit(url).port, timeout=2)
+
+            def close_server():
+                server.__exit__(None, None, None)
+                closed.set()
+
+            closer = threading.Thread(target=close_server)
+            try:
+                with patch.object(SimpleHTTPRequestHandler, 'copyfile', hold_response):
+                    client.request('GET', '/index.html')
+                    self.assertTrue(entered.wait(2))
+                    closer.start()
+                    self.assertFalse(closed.wait(0.15), 'server returned with an active response')
+            finally:
+                release.set()
+                if closer.ident is None:
+                    close_server()
+                else:
+                    closer.join(timeout=7)
+                for worker in workers:
+                    worker.join(timeout=2)
+                client.close()
+            self.assertTrue(closed.is_set())
+            self.assertFalse(closer.is_alive())
+            self.assertTrue(all(file.closed for file in files))
+
+    def _assert_browser_capture_rejected(self, document, returncode, expected):
+        def launch(*_args, **kwargs):
+            kwargs['stdout'].write(document)
+            kwargs['stdout'].flush()
+            return SimpleNamespace(poll=lambda: returncode, wait=lambda **_kw: returncode,
+                                   returncode=returncode)
+        with patch.object(sys.modules[__name__], 'browser_binary', return_value='fixture-chrome'), \
+                patch.object(sys.modules[__name__], 'subprocess', SimpleNamespace(Popen=launch)), \
+                self.assertRaisesRegex(AssertionError, expected):
+            self.test_browser_renders_idle_and_busy_and_opens_dialogs()
+
+    def test_browser_exit_without_completion_is_rejected(self):
+        self._assert_browser_capture_rejected('<html>no smoke marker</html>', 0, 'no smoke marker')
+
+    def test_browser_failure_even_with_success_marker_is_rejected(self):
+        self._assert_browser_capture_rejected('<meta id="smoke-result" data-result="ok">', 23, '23 != 0')
+
+    def _assert_script_failure(self, injection, expected, *, prepend=False):
+        read = Path.read_bytes
+        def broken_script(path):
+            content = read(path)
+            if path == STATIC / 'app.js':
+                return injection + content if prepend else content + injection
+            return content
+        with patch.object(Path, 'read_bytes', broken_script), \
+                self.assertRaisesRegex(AssertionError, expected):
+            self.test_browser_renders_idle_and_busy_and_opens_dialogs()
+
+    def test_browser_rejects_failed_page_initialization(self):
+        self._assert_script_failure(b"throw new Error('fixture initialization failure');\n",
+                                    'settings not rendered', prepend=True)
+
+    def test_browser_rejects_unhandled_promise_rejection(self):
+        self._assert_script_failure(b"\nPromise.reject(new Error('fixture async failure'));\n",
+                                    'fixture async failure')
+
+    def test_browser_rejects_load_handler_exception(self):
+        self._assert_script_failure(
+            b"\nwindow.addEventListener('load',()=>{throw new Error('fixture load failure')});\n",
+            'fixture load failure')
+
+    def test_browser_rejects_load_handler_rejection(self):
+        self._assert_script_failure(
+            b"\nwindow.addEventListener('load',()=>Promise.reject(new Error('fixture load rejection')));\n",
+            'fixture load rejection')
 
 
 if __name__ == "__main__":
