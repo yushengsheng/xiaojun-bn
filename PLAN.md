@@ -66,3 +66,5 @@
 - 在本地发布分支提交完整改动后，将 main 快进至同一提交再推送；为该已验证提交创建 v1.1.93 标签，等待唯一正式发布流程及 Windows/macOS 源码 CI，不创建第二发布路径。
 - 核验六项正式资产的下载哈希、Windows 压缩包/版本/代理内容及 Linux 逐文件清单；只清理本任务验证产物，保留账号、配置、密钥、钱包、原虚拟环境和原程序进程。
 - 本次不操作用户 Linux 服务器，不安排安装、升级或部署；源码同步、安装包发布和已安装程序升级分别记录，不把发布成功描述为旧进程已更新。
+
+- 已完成：[v1.1.93](https://github.com/yushengsheng/xiaojun-bn/releases/tag/v1.1.93) / c712e36 已正式发布并确认 Latest，[源码 CI](https://github.com/yushengsheng/xiaojun-bn/actions/runs/46834588178) 与[唯一发布流程](https://github.com/yushengsheng/xiaojun-bn/actions/runs/46834656249) 均成功；六项下载哈希、Windows 版本/代理和 Linux 97 项清单核验通过，约 489.57 MiB 本次验证产物已清理。仅补充交付记录，不修改已发布资产或用户运行环境。
