@@ -2823,16 +2823,12 @@ class OnchainTransferPageBase:
         error_log_text = getattr(self, "error_log_text", None) or getattr(self, "error_log_tree", None)
         if error_log_text is None:
             return
-        append_log_row(error_log_text, text, max_rows=LOG_MAX_ROWS)
+        queue_log_row(self, error_log_text, text, root=getattr(self, "root", None), max_rows=LOG_MAX_ROWS)
     def log(self, text: str):
         log_onchain_message(text)
         queue_log_row(self, self.log_text, text, root=getattr(self, "root", None), max_rows=LOG_MAX_ROWS)
         if self._is_problem_log_text(text):
-            queue_ui_render(
-                self,
-                lambda t=str(text or ""): self._append_error_log_row(t),
-                root=getattr(self, "root", None),
-            )
+            self._append_error_log_row(text)
     def test_onchain_proxy(self):
         if self._proxy_test_inflight:
             return

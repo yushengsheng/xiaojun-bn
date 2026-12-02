@@ -561,14 +561,10 @@ def clear_ui_batch_size(owner) -> None:
 
 
 def _ensure_log_buffer_state(owner) -> None:
-    if not hasattr(owner, "_log_buffer"):
-        owner._log_buffer = []
+    if not hasattr(owner, "_log_buffers"):
+        owner._log_buffers = {}
     if not hasattr(owner, "_log_state_lock"):
         owner._log_state_lock = threading.Lock()
-    if not hasattr(owner, "_log_flush_requested"):
-        owner._log_flush_requested = False
-    if not hasattr(owner, "_log_timer_requested"):
-        owner._log_timer_requested = False
 
 
 def _ensure_ui_bridge_state(owner) -> None:
@@ -692,13 +688,16 @@ def _ui_shutdown_requested(owner) -> bool:
 def flush_queued_log_rows(owner, log_tree, max_rows: int = LOG_MAX_ROWS) -> None:
     _ensure_log_buffer_state(owner)
     with owner._log_state_lock:
-        pending = [str(text or "") for text in owner._log_buffer]
-        owner._log_buffer = []
-        owner._log_flush_requested = False
-        owner._log_timer_requested = False
-    if not pending:
-        return
-    append_log_rows(log_tree, pending, max_rows=max_rows)
+        pending = list(owner._log_buffers.values())
+        owner._log_buffers = {}
+    for target, texts, row_limit in pending:
+        if target is log_tree:
+            append_log_rows(target, texts, max_rows=max_rows)
+        else:
+            try:
+                append_log_rows(target, texts, max_rows=row_limit)
+            except Exception:
+                logger.exception("UI render callback failed")
 
 
 def queue_log_row(
@@ -715,12 +714,8 @@ def queue_log_row(
         return
     _ensure_log_buffer_state(owner)
     with owner._log_state_lock:
-        owner._log_buffer.append(str(text or ""))
-        threshold = current_ui_batch_size(owner, batch_size=batch_size, default=1)
-        if len(owner._log_buffer) >= threshold:
-            owner._log_flush_requested = True
-        else:
-            owner._log_timer_requested = True
+        pending = owner._log_buffers.setdefault(id(log_tree), (log_tree, [], max_rows))[1]
+        pending.append(str(text or ""))
     if _ui_bridge_active(owner):
         return
     if not _ui_call_is_main_thread(owner):
@@ -733,10 +728,6 @@ def _ensure_ui_render_state(owner) -> None:
         owner._ui_render_callbacks = []
     if not hasattr(owner, "_ui_render_state_lock"):
         owner._ui_render_state_lock = threading.Lock()
-    if not hasattr(owner, "_ui_render_flush_requested"):
-        owner._ui_render_flush_requested = False
-    if not hasattr(owner, "_ui_render_timer_requested"):
-        owner._ui_render_timer_requested = False
 
 
 def flush_queued_ui_renders(owner) -> None:
@@ -744,8 +735,6 @@ def flush_queued_ui_renders(owner) -> None:
     with owner._ui_render_state_lock:
         callbacks = list(owner._ui_render_callbacks)
         owner._ui_render_callbacks = []
-        owner._ui_render_flush_requested = False
-        owner._ui_render_timer_requested = False
     for callback in callbacks:
         try:
             callback()
@@ -766,11 +755,6 @@ def queue_ui_render(
     _ensure_ui_render_state(owner)
     with owner._ui_render_state_lock:
         owner._ui_render_callbacks.append(callback)
-        threshold = current_ui_batch_size(owner, batch_size=batch_size, default=1)
-        if len(owner._ui_render_callbacks) >= threshold:
-            owner._ui_render_flush_requested = True
-        else:
-            owner._ui_render_timer_requested = True
     if _ui_bridge_active(owner):
         return
     if not _ui_call_is_main_thread(owner):
@@ -801,13 +785,9 @@ def stop_ui_bridge(owner) -> None:
     _ensure_ui_render_state(owner)
     with owner._ui_render_state_lock:
         owner._ui_render_callbacks = []
-        owner._ui_render_flush_requested = False
-        owner._ui_render_timer_requested = False
     _ensure_log_buffer_state(owner)
     with owner._log_state_lock:
-        owner._log_buffer = []
-        owner._log_flush_requested = False
-        owner._log_timer_requested = False
+        owner._log_buffers = {}
     _ensure_ui_debounce_state(owner)
     with owner._ui_debounce_lock:
         owner._ui_debounce_entries = {}

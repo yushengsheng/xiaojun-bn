@@ -5,6 +5,7 @@ from __future__ import annotations
 from exchange_interaction import interaction_for
 
 import csv
+from contextlib import contextmanager
 import random
 import re
 import sys
@@ -469,8 +470,9 @@ class ExchangeAppAccountsMixin(object):
             deduped_accounts.append((key, secret, addr, network))
 
         net = self.acc_network_var.get().strip() or WITHDRAW_NETWORK_DEFAULT
-        for key, secret, addr, network in deduped_accounts:
-            self._append_account_row(key, secret, addr, network or net)
+        with self._batch_account_selection_refresh():
+            for key, secret, addr, network in deduped_accounts:
+                self._append_account_row(key, secret, addr, network or net)
 
         self._reindex_accounts()
         self._focus_account_list_for_paste()
@@ -644,15 +646,16 @@ class ExchangeAppAccountsMixin(object):
                 logger.warning(store.last_load_notice)
             loaded_any = False
             fallback_network = self.acc_network_var.get()
-            for item in store.accounts:
-                self._append_account_row(
-                    item.api_key,
-                    item.api_secret,
-                    item.address,
-                    self._normalize_account_network_text(item.network, fallback=fallback_network),
-                    selected=True,
-                )
-                loaded_any = True
+            with self._batch_account_selection_refresh():
+                for item in store.accounts:
+                    self._append_account_row(
+                        item.api_key,
+                        item.api_secret,
+                        item.address,
+                        self._normalize_account_network_text(item.network, fallback=fallback_network),
+                        selected=True,
+                    )
+                    loaded_any = True
             if loaded_any:
                 self._reindex_accounts()
                 self._focus_account_list_for_paste()
@@ -874,15 +877,15 @@ class ExchangeAppAccountsMixin(object):
         return removed_count
     def select_all_accounts(self):
         total_count = len(self.accounts)
-        for acc in self.accounts:
-            acc["selected_var"].set(True)
-        self._update_toggle_select_button_text()
+        with self._batch_account_selection_refresh():
+            for acc in self.accounts:
+                acc["selected_var"].set(True)
         logger.info("已选中账号 %d 个", total_count)
     def deselect_all_accounts(self):
         selected_count = sum(1 for acc in self.accounts if acc["selected_var"].get())
-        for acc in self.accounts:
-            acc["selected_var"].set(False)
-        self._update_toggle_select_button_text()
+        with self._batch_account_selection_refresh():
+            for acc in self.accounts:
+                acc["selected_var"].set(False)
         logger.info("已取消选中账号 %d 个", selected_count)
     def toggle_select_all_accounts(self):
         if self.accounts and all(acc["selected_var"].get() for acc in self.accounts):
@@ -912,7 +915,20 @@ class ExchangeAppAccountsMixin(object):
         if value_var is not None:
             value_var.set(not bool(value_var.get()))
         return "break"
+    @contextmanager
+    def _batch_account_selection_refresh(self):
+        depth = getattr(self, "_account_selection_refresh_depth", 0)
+        self._account_selection_refresh_depth = depth + 1
+        try:
+            yield
+        finally:
+            self._account_selection_refresh_depth = depth
+            if depth == 0:
+                self._update_toggle_select_button_text()
+
     def _update_toggle_select_button_text(self):
+        if getattr(self, "_account_selection_refresh_depth", 0):
+            return
         btn = getattr(self, "btn_toggle_select_accounts", None)
         if btn is None:
             return

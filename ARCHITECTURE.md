@@ -56,6 +56,13 @@ Linux 的 `ServiceInteraction` 持有本服务的日志入口和线程本地请�
 - `exchange_app_base.py` 与 `page_onchain_base.py` 暂保留历史导出，供旧导入路径兼容；新业务调用方直接导入权威模块。只有核实外部兼容要求并完成调用方迁移后，才能删除这些门面导出。
 - 当前共享 mixin 仍包含桌面展示方法，Linux 用已有 Value/ViewState 适配；尚未把全部 UI 与执行类拆开。`exchange_binance_client` 和 `exchange_funds_recovery` 的延迟导入关系也仍保留。本轮没有用新增分层替代这些未经验证的边界。
 
+## 展示层批量更新
+
+- `exchange_app_accounts` 的选择变量仍是账号是否参与任务的唯一来源。导入、加载、全选/取消全选只暂缓派生的表头文字刷新，作用域结束（含异常）后同步重算；逐账号变量、行更新、去重、保存调度和提示不变，不维护第二份选中数量。
+- `shared_utils` 按目标日志控件收集消息，沿用同一个主线程 UI bridge 刷新。链上运行/报错日志使用各自的有序缓冲，但共用已有文本渲染、脱敏、高亮、裁剪和滚动逻辑；磁盘记录仍逐条立即写入，分类与三天保留规则不变。
+- UI bridge 是刷新节拍的权威来源，普通回调不合并、不丢弃，按原顺序执行。移除没有读者的队列阈值标志；保留队列调用参数兼容，以及 `task_progress` 实际使用的批量阈值与任务线程数，不将两者混同。
+- Windows/macOS 使用同一套桌面实现；Linux 继续使用现有 Value/ViewState 与 timer pump，不新增 Tk 控件或链上功能。展示契约由 `tests/test_presentation_batches.py` 保护。
+
 ## 验证入口
 
 依赖方向、无桌面组合导入、实例交互、页面方法归属、瞬态字段和加密快照由 `tests/test_architecture_boundaries.py`、`test_exchange_interaction.py`、`test_onchain_architecture.py` 保护。资金与恢复行为继续使用既有真实签名和加密账本测试，仅替换网络边界。
