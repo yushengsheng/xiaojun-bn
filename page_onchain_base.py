@@ -1760,6 +1760,8 @@ class OnchainTransferPageBase:
         task_progress.begin(self, kind, row_keys, amount_label="转账总额")
     def _refresh_progress_if_active(self, kind: str, row_key: str):
         task_progress.refresh_if_active(self, kind, row_key)
+    def _ui_render_batch(self):
+        return task_progress.batch_refresh(self)
     def _dispatch_ui(self, callback) -> None:
         if self._closing or bool(getattr(self.root, "_closing", False)):
             return
@@ -1781,7 +1783,12 @@ class OnchainTransferPageBase:
         thread = threading.Thread(target=runner, daemon=daemon, name=name)
         with self._managed_threads_lock:
             self._managed_threads.add(thread)
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            with self._managed_threads_lock:
+                self._managed_threads.discard(thread)
+            raise
         return thread
     def _start_rpc_worker_thread(self, target, *, name: str = "onchain-rpc-worker") -> threading.Thread:
         return self._start_managed_thread(target, name=name)

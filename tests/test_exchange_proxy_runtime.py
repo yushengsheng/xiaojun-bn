@@ -8,6 +8,7 @@ import tempfile
 import json
 import os
 import socket
+from contextlib import ExitStack
 from pathlib import Path
 import threading
 from unittest.mock import MagicMock, Mock, patch
@@ -18,6 +19,52 @@ from sensitive_data import redact_sensitive_text
 
 
 class PinnedProxyRuntimeTests(unittest.TestCase):
+    def test_nested_bundle_finds_files_after_same_named_directories(self) -> None:
+        for backend in ('sing-box', 'hysteria', 'xray'):
+            for windows_names in (False, True):
+                with self.subTest(backend=backend, windows_names=windows_names), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                    root = Path(directory)
+                    bundled = root / 'bundle'
+                    folder = bundled / 'bin' / backend
+                    folder.mkdir(parents=True)
+                    names = [backend + '.exe', backend] if windows_names else [backend, backend + '.exe']
+                    executable = folder / names[0]
+                    executable.write_bytes(b'fixture-native-runtime')
+                    stack.enter_context(patch('exchange_proxy_runtime.BUNDLE_DIR', bundled))
+                    stack.enter_context(patch('exchange_proxy_runtime.APP_DIR', root / 'installed'))
+                    stack.enter_context(patch('exchange_proxy_runtime.DATA_DIR', root / 'data'))
+                    stack.enter_context(patch.object(Path, 'home', return_value=root / 'home'))
+                    stack.enter_context(patch('exchange_proxy_runtime.shutil.which', return_value=None))
+                    stack.enter_context(patch.dict(os.environ, {'SING_BOX_PATH': '', 'HYSTERIA_PATH': '', 'XRAY_PATH': ''}))
+                    stack.enter_context(patch.object(ExchangeProxyRuntime, '_candidate_executable_names', return_value=names))
+                    stack.enter_context(patch.object(ExchangeProxyRuntime, '_ensure_sing_box_runtime', side_effect=AssertionError('unexpected download')))
+                    stack.enter_context(patch.object(ExchangeProxyRuntime, '_ensure_hysteria_runtime', side_effect=AssertionError('unexpected download')))
+                    find = getattr(ExchangeProxyRuntime, 'find_' + backend.replace('-', '_') + '_executable')
+                    self.assertEqual(find(), executable)
+
+    def test_directory_override_falls_back_but_regular_file_keeps_its_priority(self) -> None:
+        for backend, setting in (('sing-box', 'SING_BOX_PATH'), ('hysteria', 'HYSTERIA_PATH'), ('xray', 'XRAY_PATH')):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                root = Path(directory)
+                invalid = root / 'directory-override'
+                invalid.mkdir()
+                fallback = root / 'fixture-runtime'
+                fallback.write_bytes(b'fixture-native-runtime')
+                stack.enter_context(patch.dict(os.environ, {setting: str(invalid)}))
+                stack.enter_context(patch('exchange_proxy_runtime.shutil.which', return_value=None))
+                candidates = '_candidate_' + backend.replace('-', '_') + '_paths'
+                stack.enter_context(patch.object(ExchangeProxyRuntime, candidates, return_value=[invalid, fallback]))
+                find = getattr(ExchangeProxyRuntime, 'find_' + backend.replace('-', '_') + '_executable')
+                self.assertEqual(find(), fallback)
+                regular = root / 'non-executable-file'
+                regular.write_bytes(b'fixture-explicit-runtime')
+                regular.chmod(0o600)
+                override = {setting: str(regular)}
+                if backend != 'xray':
+                    override[setting.removesuffix('_PATH') + '_EXECUTABLE_SHA256'] = ExchangeProxyRuntime._file_sha256(regular)
+                with patch.dict(os.environ, override):
+                    self.assertEqual(find(), regular, 'an existing file must retain its original permission error')
+
     def test_unavailable_udp_does_not_block_the_sing_box_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             runtime = ExchangeProxyRuntime(Path(directory))

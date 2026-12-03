@@ -81,23 +81,31 @@ class Service:
         self.maintenance_at = 0
         self.maintenance_result = {}
         self.storage_check_at = 0
-        self._redact_runtime = None
-        self._redact_accounts = None
-        self._redact_pattern = None
+        self._redaction_lock = threading.RLock()
+        self._clear_redaction_cache()
         self.interaction = ServiceInteraction(self.add_log, self.dialog_context)
+
+    def _clear_redaction_cache(self):
+        with self._redaction_lock:
+            self._redact_runtime = None
+            self._redact_accounts = None
+            self._redact_pattern = None
 
     def redact(self, text):
         from sensitive_data import redact_sensitive_text
         raw = str(text)
-        if self.runtime:
-            version = (id(self.runtime.accounts), getattr(self.runtime, "accounts_revision", len(self.runtime.accounts)))
-            if self._redact_runtime is not self.runtime or self._redact_accounts != version:
-                import re
-                secrets_to_mask = {a[name] for a in self.runtime.accounts for name in ("api_key", "api_secret") if a[name]}
-                self._redact_pattern = re.compile("|".join(re.escape(s) for s in sorted(secrets_to_mask, key=len, reverse=True))) if secrets_to_mask else None
-                self._redact_runtime, self._redact_accounts = self.runtime, version
-            if self._redact_pattern is not None:
-                raw = self._redact_pattern.sub("***", raw)
+        with self._redaction_lock:
+            runtime = self.runtime
+            if runtime:
+                version = (id(runtime.accounts), getattr(runtime, "accounts_revision", len(runtime.accounts)))
+                if self._redact_runtime is not runtime or self._redact_accounts != version:
+                    import re
+                    secrets_to_mask = {a[name] for a in runtime.accounts for name in ("api_key", "api_secret") if a[name]}
+                    self._redact_pattern = re.compile("|".join(re.escape(s) for s in sorted(secrets_to_mask, key=len, reverse=True))) if secrets_to_mask else None
+                    self._redact_runtime, self._redact_accounts = runtime, version
+                pattern = self._redact_pattern
+                if pattern is not None:
+                    raw = pattern.sub("***", raw)
         return redact_sensitive_text(raw)[:1200]
 
     def add_log(self, text, *, persist=True):
@@ -451,9 +459,11 @@ class Service:
                 rows = payload.get("accounts", [])
                 previous = dict(r.account_meta)
                 changes = {}
+                known_ids = {a["id"] for a in r.accounts}
                 for row in rows:
                     ident = row.get("id")
-                    r.selected_accounts([ident])
+                    if ident not in known_ids:
+                        raise ValueError("参与账号不存在")
                     if type(row.get("selected")) is not bool or type(row.get("bnb_topup")) is not bool:
                         raise ValueError("账号开关格式无效")
                     changes[ident] = dict(selected=row["selected"], bnb_topup=row["bnb_topup"])
@@ -506,6 +516,7 @@ class Service:
                     with self.log_lock:
                         self.logs.clear()
                     self.interrupted = None
+                    self._clear_redaction_cache()
                     return dict(destroyed=True)
                 if method == "change_password":
                     self.lock.change_password(payload["password"], self._password(payload.get("new_password")))
@@ -513,6 +524,7 @@ class Service:
                     return dict(changed=True)
                 r.close_idle()
                 self.runtime = None
+                self._clear_redaction_cache()
                 self.sessions.clear()
                 self.lock.lock()
                 return dict(locked=True)
@@ -642,6 +654,7 @@ def serve(args):
             path.unlink(missing_ok=True)
             if service.runtime and not service.runtime.busy:
                 service.runtime.close_idle()
+                service._clear_redaction_cache()
 
 
 def main():

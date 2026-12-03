@@ -780,7 +780,7 @@ class ExchangeAppBatchMixin(object):
 
         def worker():
             client = None
-            assigned_to_app = False
+            queued_for_ui = False
             try:
                 logger.info("交易所刷新余额链路：%s", self._exchange_proxy_route_text())
                 client = self._create_binance_client(key, secret)
@@ -789,15 +789,19 @@ class ExchangeAppBatchMixin(object):
                     return
 
                 def _update(c=client):
-                    self._replace_current_binance_client(c)
-                    self.single_account_balances_var.set(balances_text)
-                    logger.info("余额刷新完成")
-                self._dispatch_ui(_update)
-                assigned_to_app = True
+                    try:
+                        self._replace_current_binance_client(c)
+                        self.single_account_balances_var.set(balances_text)
+                        logger.info("余额刷新完成")
+                    finally:
+                        if self.client is not c:
+                            self._close_binance_client_instance(c)
+                self._dispatch_ui(_update, on_discard=lambda c=client: self._close_binance_client_instance(c))
+                queued_for_ui = True
             except Exception as e:
                 logger.error("刷新余额失败: %s", e)
             finally:
-                if client is not None and not assigned_to_app:
+                if client is not None and not queued_for_ui:
                     self._close_binance_client_instance(client)
 
         self._start_managed_thread(worker, name="exchange-refresh-balances")
@@ -837,13 +841,20 @@ class ExchangeAppBatchMixin(object):
                 logger.error("手动提现失败: %s", e)
 
         self._start_managed_thread(worker, name="exchange-manual-withdraw")
-    def _schedule_batch_summary_text(self, text: str) -> None:
+    def _schedule_batch_summary_refresh(self) -> None:
         if self._closing:
             return
+        def refresh():
+            with self._batch_summary_lock:
+                summary = self._current_batch_summary
+                if summary is None:
+                    return
+                text = self._build_batch_summary_text(summary)
+            self._set_batch_summary_text(text)
         schedule_ui_callback(
             self,
             "exchange-batch-summary",
-            lambda value=str(text): self._set_batch_summary_text(value),
+            refresh,
             root=self,
         )
     def _get_account_stop_event(self, acc: dict):
@@ -1567,35 +1578,10 @@ class ExchangeAppBatchMixin(object):
         if var is not None:
             var.set(str(text or ""))
     def _record_batch_withdraw_metric(self, acc: dict, amount, asset: str) -> None:
-        summary_text = ""
-        with self._batch_summary_lock:
-            summary = self._current_batch_summary
-            if not summary:
-                return
-            key = self._account_batch_key(acc)
-            try:
-                amount_dec = Decimal(str(amount or "0"))
-            except Exception:
-                amount_dec = Decimal("0")
-            summary.setdefault("withdraw_by_account", {})[key] = (amount_dec, str(asset or "").strip().upper())
-            summary_text = self._build_batch_summary_text(summary)
-        self._schedule_batch_summary_text(summary_text)
+        self._record_batch_amount_metric(acc, "withdraw_by_account", amount, asset)
     def _record_batch_balance_metric(self, acc: dict, amount, asset: str) -> None:
-        summary_text = ""
-        with self._batch_summary_lock:
-            summary = self._current_batch_summary
-            if not summary:
-                return
-            key = self._account_batch_key(acc)
-            try:
-                amount_dec = Decimal(str(amount or "0"))
-            except Exception:
-                amount_dec = Decimal("0")
-            summary.setdefault("balance_by_account", {})[key] = (amount_dec, str(asset or "").strip().upper())
-            summary_text = self._build_batch_summary_text(summary)
-        self._schedule_batch_summary_text(summary_text)
+        self._record_batch_amount_metric(acc, "balance_by_account", amount, asset)
     def _record_batch_amount_metric(self, acc: dict, field_name: str, amount, asset: str) -> None:
-        summary_text = ""
         field = str(field_name or "").strip()
         if not field:
             return
@@ -1609,8 +1595,7 @@ class ExchangeAppBatchMixin(object):
             except Exception:
                 amount_dec = Decimal("0")
             summary.setdefault(field, {})[key] = (amount_dec, str(asset or "").strip().upper())
-            summary_text = self._build_batch_summary_text(summary)
-        self._schedule_batch_summary_text(summary_text)
+        self._schedule_batch_summary_refresh()
     @staticmethod
     def _sum_batch_count_metrics(metrics_by_account: dict[str, int] | None) -> int:
         total = 0
@@ -1621,7 +1606,6 @@ class ExchangeAppBatchMixin(object):
                 continue
         return total
     def _record_batch_count_metric(self, acc: dict, field_name: str, value: int) -> None:
-        summary_text = ""
         with self._batch_summary_lock:
             summary = self._current_batch_summary
             if not summary:
@@ -1632,8 +1616,7 @@ class ExchangeAppBatchMixin(object):
             except Exception:
                 count_value = 0
             summary.setdefault(str(field_name or "").strip(), {})[key] = count_value
-            summary_text = self._build_batch_summary_text(summary)
-        self._schedule_batch_summary_text(summary_text)
+        self._schedule_batch_summary_refresh()
     def _begin_batch_summary_tracking(
         self,
         *,
@@ -1656,12 +1639,10 @@ class ExchangeAppBatchMixin(object):
                 "withdraw_by_account": {},
                 "balance_by_account": {},
             }
-            summary_text = self._build_batch_summary_text(self._current_batch_summary)
         self._last_batch_retry = None
         self._set_retry_failed_button_state()
-        self._schedule_batch_summary_text(summary_text)
+        self._schedule_batch_summary_refresh()
     def _mark_batch_account_result(self, acc: dict, success: bool) -> None:
-        summary_text = ""
         with self._batch_summary_lock:
             summary = self._current_batch_summary
             if not summary:
@@ -1671,11 +1652,10 @@ class ExchangeAppBatchMixin(object):
             if key not in results:
                 return
             results[key] = bool(success)
-            summary_text = self._build_batch_summary_text(summary)
         checkpoint = getattr(self, "batch_checkpoint", None)
         if callable(checkpoint):
             checkpoint(acc, success)
-        self._schedule_batch_summary_text(summary_text)
+        self._schedule_batch_summary_refresh()
     def _finish_batch_summary_tracking(self) -> None:
         with self._batch_summary_lock:
             summary = self._current_batch_summary

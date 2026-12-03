@@ -13,6 +13,8 @@ VERSION_FILE_NAME = "version.txt"
 HIDDEN_IMPORTS = (
     "page_onchain",
     "api_clients",
+    "eth_account",
+    "eth_utils",
     "app_defaults",
     "exchange_binance_client",
     "app_paths",
@@ -44,30 +46,15 @@ HIDDEN_IMPORTS = (
     "system_proxy",
 )
 
-COLLECT_ALL = (
-    "requests",
-    "urllib3",
-    "certifi",
-    "charset_normalizer",
-    "idna",
-    "socks",
-    "cryptography",
-    "cffi",
-    "pycparser",
-    "eth_account",
-    "eth_utils",
-    "eth_abi",
-    "eth_keyfile",
-    "eth_keys",
-    "eth_rlp",
-    "eth_hash",
-    "hexbytes",
-    "rlp",
-    "parsimonious",
-    "cytoolz",
-    "bitarray",
-    "ckzg",
-)
+# Standard hooks own native libraries, CA certificates and dependency metadata.
+# These EVM packages also load wordlists, trusted setup and network data at runtime.
+COLLECT_DATA = ("eth_account", "eth_utils")
+COPY_METADATA = ("cytoolz",)
+# Keep licences and notices by following the runtime distributions' requirements.
+RECURSIVE_METADATA = ("requests", "cryptography", "eth-account", "PySocks")
+# The application loads precompiled libraries and does not compile CFFI modules
+# or call Pydantic's optional Rich schema debugger.
+EXCLUDED_MODULES = ("setuptools", "rich")
 
 
 def common_pyinstaller_args(*, version_file: Path | None = None) -> list[str]:
@@ -80,8 +67,14 @@ def common_pyinstaller_args(*, version_file: Path | None = None) -> list[str]:
     ]
     for module_name in HIDDEN_IMPORTS:
         args.extend(("--hidden-import", module_name))
-    for package_name in COLLECT_ALL:
-        args.extend(("--collect-all", package_name))
+    for package_name in COLLECT_DATA:
+        args.extend(("--collect-data", package_name))
+    for package_name in COPY_METADATA:
+        args.extend(("--copy-metadata", package_name))
+    for package_name in RECURSIVE_METADATA:
+        args.extend(("--recursive-copy-metadata", package_name))
+    for module_name in EXCLUDED_MODULES:
+        args.extend(("--exclude-module", module_name))
     candidate = Path(version_file) if version_file is not None else ROOT / VERSION_FILE_NAME
     if candidate.is_file():
         args.extend(("--add-data", f"{candidate}{os.pathsep}."))

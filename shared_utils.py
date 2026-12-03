@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 import random
 import re
 import threading
@@ -640,6 +641,9 @@ def start_ui_bridge(owner, *, root=None, interval_ms: int = UI_BATCH_DELAY_MS) -
     after = getattr(root_widget, "after", None)
     if not callable(after):
         return
+    _ensure_ui_render_state(owner)
+    with owner._ui_render_state_lock:
+        owner._ui_render_stopped = False
     should_start = False
     with owner._ui_bridge_lock:
         owner._ui_bridge_root = root_widget
@@ -728,6 +732,31 @@ def _ensure_ui_render_state(owner) -> None:
         owner._ui_render_callbacks = []
     if not hasattr(owner, "_ui_render_state_lock"):
         owner._ui_render_state_lock = threading.Lock()
+    if not hasattr(owner, "_ui_render_stopped"):
+        owner._ui_render_stopped = False
+
+
+class _UIRenderCallback:
+    """The queue owns discard cleanup until the callback starts executing."""
+
+    def __init__(self, callback, on_discard):
+        self.callback = callback
+        self.on_discard = on_discard
+
+    def __call__(self):
+        callback, self.callback = self.callback, None
+        self.on_discard = None
+        if callback is not None:
+            callback()
+
+    def discard(self):
+        cleanup, self.on_discard = self.on_discard, None
+        self.callback = None
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:
+                logger.exception("UI render discard failed")
 
 
 def flush_queued_ui_renders(owner) -> None:
@@ -735,11 +764,23 @@ def flush_queued_ui_renders(owner) -> None:
     with owner._ui_render_state_lock:
         callbacks = list(owner._ui_render_callbacks)
         owner._ui_render_callbacks = []
-    for callback in callbacks:
-        try:
-            callback()
-        except Exception:
-            logger.exception("UI render callback failed")
+    try:
+        batch = getattr(owner, "_ui_render_batch", None)
+        with batch() if callable(batch) else nullcontext():
+            for callback in callbacks:
+                try:
+                    if isinstance(callback, _UIRenderCallback) and (
+                        owner._ui_render_stopped or _ui_shutdown_requested(owner)
+                    ):
+                        callback.discard()
+                        continue
+                    callback()
+                except Exception:
+                    logger.exception("UI render callback failed")
+    finally:
+        for callback in callbacks:
+            if isinstance(callback, _UIRenderCallback):
+                callback.discard()
 
 
 def queue_ui_render(
@@ -749,12 +790,24 @@ def queue_ui_render(
     root=None,
     batch_size: int | None = None,
     delay_ms: int = UI_BATCH_DELAY_MS,
+    on_discard=None,
 ) -> None:
+    entry = _UIRenderCallback(callback, on_discard) if on_discard is not None else callback
     if _ui_shutdown_requested(owner):
+        if isinstance(entry, _UIRenderCallback):
+            entry.discard()
         return
     _ensure_ui_render_state(owner)
     with owner._ui_render_state_lock:
-        owner._ui_render_callbacks.append(callback)
+        rejected = owner._ui_render_stopped or bool(getattr(owner, "_closing", False)) or bool(
+            getattr(getattr(owner, "root", None), "_closing", False)
+        )
+        if not rejected:
+            owner._ui_render_callbacks.append(entry)
+    if rejected:
+        if isinstance(entry, _UIRenderCallback):
+            entry.discard()
+        return
     if _ui_bridge_active(owner):
         return
     if not _ui_call_is_main_thread(owner):
@@ -762,8 +815,9 @@ def queue_ui_render(
     flush_queued_ui_renders(owner)
 
 
-def dispatch_ui_callback(owner, callback, *, root=None) -> None:
-    queue_ui_render(owner, callback, root=root if root is not None else getattr(owner, "root", None))
+def dispatch_ui_callback(owner, callback, *, root=None, on_discard=None) -> None:
+    queue_ui_render(owner, callback, root=root if root is not None else getattr(owner, "root", None),
+                    on_discard=on_discard)
 
 
 def stop_ui_bridge(owner) -> None:
@@ -784,7 +838,12 @@ def stop_ui_bridge(owner) -> None:
             pass
     _ensure_ui_render_state(owner)
     with owner._ui_render_state_lock:
+        owner._ui_render_stopped = True
+        callbacks = owner._ui_render_callbacks
         owner._ui_render_callbacks = []
+    for callback in callbacks:
+        if isinstance(callback, _UIRenderCallback):
+            callback.discard()
     _ensure_log_buffer_state(owner)
     with owner._log_state_lock:
         owner._log_buffers = {}

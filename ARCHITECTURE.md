@@ -63,6 +63,32 @@ Linux 的 `ServiceInteraction` 持有本服务的日志入口和线程本地请�
 - UI bridge 是刷新节拍的权威来源，普通回调不合并、不丢弃，按原顺序执行。移除没有读者的队列阈值标志；保留队列调用参数兼容，以及 `task_progress` 实际使用的批量阈值与任务线程数，不将两者混同。
 - Windows/macOS 使用同一套桌面实现；Linux 继续使用现有 Value/ViewState 与 timer pump，不新增 Tk 控件或链上功能。展示契约由 `tests/test_presentation_batches.py` 保护。
 
+## 派生进度与批次边界
+
+链上 `row_status`、查询状态及回收状态仍由各自原方法逐项维护。`shared_utils.flush_queued_ui_renders` 按原顺序执行每条回调，页面通过 `_ui_render_batch()` 将同一刷新批次内已经触发的派生进度文字重算收敛到末尾一次；`task_progress` 仅保存嵌套深度和待刷新标记，不保存第二份成功/失败计数。
+
+开始、重置和结束仍立即更新显示，结束会清除批次待刷新标记，防止嵌套刷新结束后覆盖完成文字。批次外的线程数阈值、延迟和普通回调顺序保持原规则；底层业务提交、恢复、行投影和事件均不合并。`tests/test_task_progress_batches.py` 覆盖真实页面入口、Tcl 变量、嵌套刷新与异常释放。
+
+交易所汇总的权威来源仍是 `_current_batch_summary`：账号结果、逐币金额、理财数量在原锁内立即写入，检查点仍同步调用。各记录入口共用已有金额归一化方法，汇总文字在已有 UI bridge 节拍到达时才从当前批次计算，不维护第二份汇总计数或跨批次快照。完成时立即显示最终结果并保留原失败重试列表；晚到的刷新只读取当前批次，不能用旧快照覆盖完成结果。`tests/test_batch_summary_updates.py` 覆盖全部汇总类别、多线程生产、金额覆盖、结束和下一批次衔接。
+
+## 资源交接与关闭
+
+余额查询创建的客户端在交付前由查询线程负责；携带 `on_discard` 的 UI 回调入队后，由队列负责执行前的丢弃清理，开始执行后由回调负责接管或关闭。App接管成功后沿用原替换/关闭入口。停止桥、关闭竞态、已取出的批次及批次作用域异常均释放尚未执行的资源回调；普通回调仍按原FIFO执行。清理在队列锁之外进行，不另建待接管客户端表。`tests/test_ui_resource_lifecycle.py` 使用真实客户端，仅替代HTTP传输，并覆盖接管前后异常。
+
+交易所控制器与链上页面仍各自管理原有托管线程集合，启动失败时撤销本次注册并原样抛出异常。Linux `Service` 持有的脱敏缓存只在成功锁定、销毁账号或关闭后失效；缓存构建、使用和清理共用私有锁，避免晚到日志在清理后回填旧实例或读取已清空的pattern。忙碌任务和失败操作继续保留原缓存，避免提前丢失脱敏上下文。缓存释放不等于语言运行时的安全内存擦除。
+
+## Linux 持续运行状态
+
+- `HeadlessExchange` 的定时器堆维护截止时间、顺序、回调与参数，待执行令牌集合决定任务能否入选本轮 ready 快照。令牌在取消或提取到期任务时移除；对已完成/未知令牌的取消不保留历史记录。同轮 ready 快照、最小延迟与回调异常处理保持既有语义，由 `tests/test_linux_timers.py` 覆盖共享账号保存的真实自取消链。
+- Linux 批量选择在每次请求内构造一次有效账号 ID 集合，逐行校验全部完成后再沿用原保存及回滚；网页全选每次只计算一次目标选择值。不缓存跨请求的账号身份，公共 `selected_accounts` 契约保留。
+- 网页资产表从每次状态快照的五个显示字段生成内容签名；相同显示内容和顺序保留现有 DOM，有变化才重建。该签名仅是展示投影，`state.assets` 仍是结果来源；退出时同时清空 DOM 与签名。`tests/test_linux_frontend.py` 在真实浏览器检查更新、删除、排序、空态、会话隔离与未变快照零 DOM 变更。
+
+## 构建依赖的边界
+
+`tools/pyinstaller_common_args.py` 仍为 Windows 打包参数的共同来源。移除逐包 `collect-all` 清单，原生扩展与CA由现有标准 hook 负责；显式声明动态导入的EVM入口、`eth_account`/`eth_utils`运行数据和cytoolz版本元数据，并从requests、cryptography、eth-account、PySocks四个功能根递归保留分发元数据及许可证/NOTICE，避免另维护间接依赖清单。助记词字典、KZG数据及动态加密后端仍保留；构建工具setuptools及Pydantic可选Rich调试器不进入产物。本程序仅加载预编译库，不执行CFFI编译或schema调试。Linux源码包与依赖锁保持原规则。
+
+`selftest_basic_checks` 在真实产物中验证证书/版本资源、助记词导入、legacy/EIP1559签名恢复及AES后端互读。代理候选只接受文件；端口绑定权限错误由绑定点明确标记，自检不能根据错误文本把可执行文件启动失败当成环境跳过。源代码测试通过不能替代包内动态资源及代理启动验收。
+
 ## 验证入口
 
 依赖方向、无桌面组合导入、实例交互、页面方法归属、瞬态字段和加密快照由 `tests/test_architecture_boundaries.py`、`test_exchange_interaction.py`、`test_onchain_architecture.py` 保护。资金与恢复行为继续使用既有真实签名和加密账本测试，仅替换网络边界。

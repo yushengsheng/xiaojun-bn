@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import logging
+
 from shared_utils import UI_BATCH_DELAY_MS, current_ui_batch_size
+
+
+logger = logging.getLogger(__name__)
 
 
 def _task_title(kind: str, finished: bool) -> str:
@@ -51,6 +57,26 @@ def ensure_state(owner, *, amount_label: str = "总额") -> None:
         owner._progress_refresh_token = None
     if not hasattr(owner, "_progress_refresh_requests"):
         owner._progress_refresh_requests = 0
+    if not hasattr(owner, "_progress_refresh_batch_depth"):
+        owner._progress_refresh_batch_depth = 0
+    if not hasattr(owner, "_progress_refresh_batch_pending"):
+        owner._progress_refresh_batch_pending = False
+
+
+@contextmanager
+def batch_refresh(owner):
+    ensure_state(owner, amount_label=getattr(owner, "_progress_amount_label", "总额"))
+    depth = owner._progress_refresh_batch_depth
+    owner._progress_refresh_batch_depth = depth + 1
+    try:
+        yield
+    finally:
+        owner._progress_refresh_batch_depth = depth
+        if depth == 0 and owner._progress_refresh_batch_pending:
+            try:
+                _render_display_now(owner)
+            except Exception:
+                logger.exception("UI render callback failed")
 
 
 def idle_text(amount_label: str = "总额") -> str:
@@ -170,7 +196,7 @@ def _run_scheduled_refresh(owner) -> None:
     owner._progress_refresh_pending = False
     owner._progress_refresh_token = None
     owner._progress_refresh_requests = 0
-    _render_display(owner)
+    _render_display_or_defer(owner)
 
 
 def _cancel_scheduled_refresh(owner) -> None:
@@ -190,6 +216,14 @@ def _cancel_scheduled_refresh(owner) -> None:
 def _render_display_now(owner) -> None:
     _cancel_scheduled_refresh(owner)
     owner._progress_refresh_requests = 0
+    owner._progress_refresh_batch_pending = False
+    _render_display(owner)
+
+
+def _render_display_or_defer(owner) -> None:
+    if getattr(owner, "_progress_refresh_batch_depth", 0):
+        owner._progress_refresh_batch_pending = True
+        return
     _render_display(owner)
 
 
@@ -199,7 +233,9 @@ def refresh_display(owner) -> None:
     ensure_state(owner, amount_label=getattr(owner, "_progress_amount_label", "总额"))
     owner._progress_refresh_requests += 1
     if owner._progress_refresh_requests >= current_ui_batch_size(owner, default=1):
-        _render_display_now(owner)
+        _cancel_scheduled_refresh(owner)
+        owner._progress_refresh_requests = 0
+        _render_display_or_defer(owner)
         return
     if getattr(owner, "_progress_refresh_pending", False):
         return
@@ -213,7 +249,7 @@ def refresh_display(owner) -> None:
         except Exception:
             owner._progress_refresh_pending = False
             owner._progress_refresh_token = None
-    _render_display(owner)
+    _render_display_or_defer(owner)
 
 
 def refresh_if_active(owner, kind: str, row_key: str) -> None:
@@ -227,6 +263,7 @@ def refresh_if_active(owner, kind: str, row_key: str) -> None:
 
 def finish(owner, kind: str, success: int, failed: int) -> None:
     ensure_state(owner, amount_label=getattr(owner, "_progress_amount_label", "总额"))
+    owner._progress_refresh_batch_pending = False
     if not hasattr(owner, "progress_var"):
         return
     _cancel_scheduled_refresh(owner)

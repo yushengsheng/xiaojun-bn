@@ -31,6 +31,8 @@ class PyInstallerArgsTests(unittest.TestCase):
             "selftest_basic_checks",
             "selftest_gui_checks",
             "selftest_online_checks",
+            "eth_account",
+            "eth_utils",
         }
         self.assertTrue(required.issubset(set(HIDDEN_IMPORTS)))
 
@@ -43,6 +45,25 @@ class PyInstallerArgsTests(unittest.TestCase):
         self.assertEqual(args.count("--hidden-import"), len(HIDDEN_IMPORTS))
         self.assertEqual(len(HIDDEN_IMPORTS), len(set(HIDDEN_IMPORTS)))
         self.assertIn(f"{version_file}{os.pathsep}.", args)
+
+    def test_hooks_preserve_runtime_resources_without_collecting_package_sources(self) -> None:
+        args = common_pyinstaller_args(version_file=Path("/missing/version.txt"))
+        options = list(zip(args, args[1:]))
+        self.assertNotIn("--collect-all", args)
+        self.assertEqual(options.count(("--collect-data", "eth_account")), 1)
+        self.assertEqual(options.count(("--collect-data", "eth_utils")), 1)
+        self.assertEqual(options.count(("--copy-metadata", "cytoolz")), 1)
+
+    def test_build_compiler_and_optional_schema_debugger_are_not_bundled(self) -> None:
+        args = common_pyinstaller_args(version_file=Path("/missing/version.txt"))
+        excluded = [args[index + 1] for index, value in enumerate(args) if value == "--exclude-module"]
+        self.assertEqual(set(excluded), {"setuptools", "rich"})
+
+    def test_runtime_requirement_metadata_retains_dependency_notices(self) -> None:
+        args = common_pyinstaller_args(version_file=Path("/missing/version.txt"))
+        roots = [args[index + 1] for index, value in enumerate(args) if value == "--recursive-copy-metadata"]
+        self.assertEqual(set(roots), {"requests", "cryptography", "eth-account", "PySocks"})
+        self.assertEqual(len(roots), len(set(roots)))
 
     def test_common_args_skip_missing_optional_version_file(self) -> None:
         args = common_pyinstaller_args(version_file=Path("/missing/version.txt"))

@@ -46,7 +46,7 @@ from onchain_relay_runner import (
     _relay_positive_tracked_tokens,
     _relay_token_dust_below_threshold,
 )
-from exchange_proxy_runtime import ExchangeProxyRuntime
+from exchange_proxy_runtime import ExchangeProxyRuntime, ProxyBindPermissionError
 from exchange_strategy import Strategy
 from selftest_basic_checks import run_basic_selftest_checks
 from selftest_gui_checks import run_gui_selftest_checks
@@ -2815,6 +2815,16 @@ def _emit_selftest_console(message: str, *, error: bool = False) -> None:
         pass
 
 
+def _is_proxy_bind_permission_error(error: BaseException) -> bool:
+    seen = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, ProxyBindPermissionError):
+            return True
+        seen.add(id(error))
+        error = error.__cause__
+    return False
+
+
 def run_selftest(*, include_online_checks: bool = False, include_gui_checks: bool = False) -> int:
     client = None
     try:
@@ -2890,8 +2900,7 @@ def run_selftest(*, include_online_checks: bool = False, include_gui_checks: boo
                 except Exception as exc:
                     if os.name == "nt" and getattr(sys, "frozen", False):
                         raise
-                    lower_text = str(exc or "").lower()
-                    if "operation not permitted" in lower_text or "permission denied" in lower_text:
+                    if _is_proxy_bind_permission_error(exc):
                         logger.warning("SELFTEST: 跳过 %s 运行时拉起检查（当前环境禁止本地监听端口）: %s", backend_name, exc)
                         checks.append(f"{backend_name}-launch=skipped-permission")
                         return

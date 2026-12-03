@@ -108,7 +108,12 @@ class ExchangeController:
         thread = threading.Thread(target=runner, daemon=daemon, name=name)
         with self._managed_threads_lock:
             self._managed_threads.add(thread)
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            with self._managed_threads_lock:
+                self._managed_threads.discard(thread)
+            raise
         return thread
 
     def _managed_threads_snapshot(self) -> list[threading.Thread]:
@@ -187,7 +192,7 @@ class ExchangeController:
 
         self._start_managed_thread(retry, name="exchange-stop-cleanup")
 
-    def _dispatch_ui(self, callback) -> None:
-        if self._closing:
+    def _dispatch_ui(self, callback, *, on_discard=None) -> None:
+        if self._closing and on_discard is None:
             return
-        dispatch_ui_callback(self, callback, root=self)
+        dispatch_ui_callback(self, callback, root=self, on_discard=on_discard)

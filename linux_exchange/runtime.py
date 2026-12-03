@@ -152,7 +152,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         self._timers = []
         self._timer_ids = itertools.count(1)
         self._timer_lock = threading.RLock()
-        self._cancelled_timers = set()
+        self._pending_timer_tokens = set()
         self.notices = deque(maxlen=40)
         self.accounts = []
         self.total_asset_results = {}
@@ -392,11 +392,12 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
             token = next(self._timer_ids)
             heapq.heappush(self._timers, (time.monotonic() + max(1, int(delay)) / 1000,
                                         token, callback, args))
+            self._pending_timer_tokens.add(token)
             return token
 
     def after_cancel(self, token):
         with self._timer_lock:
-            self._cancelled_timers.add(token)
+            self._pending_timer_tokens.discard(token)
 
     def pump(self):
         ready = []
@@ -404,9 +405,8 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
             now = time.monotonic()
             while self._timers and self._timers[0][0] <= now:
                 _, token, callback, args = heapq.heappop(self._timers)
-                if token in self._cancelled_timers:
-                    self._cancelled_timers.discard(token)
-                else:
+                if token in self._pending_timer_tokens:
+                    self._pending_timer_tokens.remove(token)
                     ready.append((callback, args))
         for callback, args in ready:
             try:

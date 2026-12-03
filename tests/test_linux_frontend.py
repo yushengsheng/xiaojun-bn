@@ -157,7 +157,7 @@ window.fetch = async (url, options) => {
 };
 window.EventSource = class { addEventListener() {} close() {} };
 function finish(result){let marker=parent.document.createElement('meta');marker.id='smoke-result';marker.dataset.result=result;parent.document.head.append(marker);signalSmokeComplete('/__smoke_done__');}
-window.addEventListener('load',()=>setTimeout(()=>{
+window.addEventListener('load',()=>setTimeout(async()=>{
  try {
   if(!document.getElementById('field-trade_mode'))throw Error('settings not rendered');
   if(document.getElementById('console').hidden)throw Error('console still hidden');
@@ -193,6 +193,45 @@ window.addEventListener('load',()=>setTimeout(()=>{
   if(document.getElementById('auto-open').disabled)throw Error('hot settings unexpectedly disabled');
   render({...fakeState,server_time:3,busy:false});
   if(document.getElementById('lock').disabled)throw Error('idle lock still disabled');
+  const assets=document.getElementById('assets');let assetTime=3;
+  const assetState=values=>render({...fakeState,server_time:++assetTime,assets:values});
+  const assetValues={first:{index:1,api_key:'fixture-public-a',address:'fixture-address-a',network:'BSC',total_usdt:'12.30'},
+                     second:{index:2,api_key:'fixture-public-b',address:'fixture-address-b',network:'ETH',total_usdt:'0'}};
+  assetState(assetValues);
+  if(JSON.stringify([...assets.children[0].children].map(cell=>cell.textContent))!==JSON.stringify(['1','fixture-public-a','fixture-address-a','BSC','12.30']))throw Error('asset fields changed');
+  const firstAsset=assets.firstElementChild;
+  assetState(JSON.parse(JSON.stringify(assetValues)));
+  if(assets.firstElementChild!==firstAsset)throw Error('unchanged asset objects rebuilt rows');
+  assetState({...assetValues,first:{...assetValues.first,unshown:'ignored'}});
+  if(assets.firstElementChild!==firstAsset)throw Error('unshown asset value rebuilt rows');
+  assetState({...assetValues,first:{...assetValues.first,index:'1'}});
+  if(assets.firstElementChild!==firstAsset)throw Error('identical displayed asset value rebuilt rows');
+  for(const [column,name] of ['index','api_key','address','network','total_usdt'].entries()){
+   const changed={...assetValues,first:{...assetValues.first,[name]:'changed-'+name}};
+   assetState(changed);
+   if(assets.firstElementChild.children[column].textContent!=='changed-'+name)throw Error('asset update missing: '+name);
+  }
+  assetState({second:assetValues.second,first:assetValues.first});
+  if(assets.firstElementChild.children[0].textContent!=='2')throw Error('asset order not updated');
+  assetState({second:assetValues.second});
+  if(assets.children.length!==1||assets.firstElementChild.children[0].textContent!=='2')throw Error('removed asset retained');
+  assetState({});const emptyAsset=assets.firstElementChild;
+  if(assets.children.length!==1||emptyAsset.textContent!=='暂无查询结果'||emptyAsset.firstElementChild.colSpan!==5)throw Error('asset empty state changed');
+  assetState({});
+  if(assets.firstElementChild!==emptyAsset)throw Error('unchanged empty asset state rebuilt');
+  const largeAssets=Object.fromEntries(Array.from({length:1000},(_,index)=>[String(index),{...assetValues.first,index,total_usdt:String(index)}]));
+  assetState(largeAssets);
+  if(assets.children.length!==1000)throw Error('large asset results incomplete');
+  const observer=new MutationObserver(()=>{});observer.observe(assets,{childList:true,subtree:true});
+  for(let i=0;i<20;i++)assetState(JSON.parse(JSON.stringify(largeAssets)));
+  const assetMutations=observer.takeRecords().length;observer.disconnect();
+  if(assetMutations)throw Error('unchanged 1000-row assets produced '+assetMutations+' DOM mutations across 20 snapshots');
+  signedOut();
+  if(assets.children.length)throw Error('signed-out asset results retained');
+  fakeState.assets=assetValues;fakeState.server_time=++assetTime;await connected();
+  if(document.getElementById('console').hidden||assets.children.length!==2)throw Error('asset results not restored after reconnect');
+  assetState({});
+  if(assets.children.length!==1||assets.firstElementChild.textContent!=='暂无查询结果')throw Error('cleared asset results retained');
   if(errors.length)throw Error(errors.join(' / '));
   finish('ok');
  }catch(e){finish('error: '+e.message)}

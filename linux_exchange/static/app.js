@@ -30,7 +30,7 @@ function signedOut(){
  closeMenu();if(resolveQuestion)finishQuestion(false);if(resolvePassword)finishPassword(null);
  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
  for(const id of ['password','import-text','edit-secret','edit-key','single-key','single-secret','single-address'])$(id).value='';
- $('single-key').placeholder='';$('accounts').replaceChildren();$('logs').textContent=$('error-logs').textContent='';$('console').hidden=$('top-controls').hidden=true;$('login').hidden=false;setConnection('等待解锁');
+ $('single-key').placeholder='';$('accounts').replaceChildren();$('assets').replaceChildren();delete $('assets').dataset.signature;$('logs').textContent=$('error-logs').textContent='';$('console').hidden=$('top-controls').hidden=true;$('login').hidden=false;setConnection('等待解锁');
 }
 function setConnection(text,online=false){$('connection').textContent=text;$('connection').classList.toggle('online',online);}
 async function connected(){
@@ -238,7 +238,14 @@ async function singleAccount(){
  await api('accounts',{accounts:rows});await refresh();currentId=id;$('single-key').value=$('single-secret').value='';$('single-key').placeholder=state.accounts.find(a=>a.id===id).api_key+' · 留空保留';return id;
 }
 async function singleAction(action){if(action==='withdraw'&&!singleReady)throw Error('请先使用当前 API 创建连接（点击一次开始或刷新余额）');const id=await singleAccount();await command(action,[id],{single:true});singleReady=true;}
-function renderAssets(){const body=$('assets');body.replaceChildren();const values=Object.values(state.assets);for(const a of values){const row=node('tr');for(const key of ['index','api_key','address','network','total_usdt'])row.append(node('td',a[key]??''));body.append(row);}if(!values.length){const row=node('tr'),cell=node('td','暂无查询结果');cell.colSpan=5;row.append(cell);body.append(row);}}
+function renderAssets(){
+ const body=$('assets'),values=Object.values(state.assets).map(a=>['index','api_key','address','network','total_usdt'].map(key=>String(a[key]??''))),signature=JSON.stringify(values);
+ if(body.dataset.signature===signature)return;
+ const fragment=document.createDocumentFragment();
+ for(const cells of values){const row=node('tr');for(const value of cells)row.append(node('td',value));fragment.append(row);}
+ if(!values.length){const row=node('tr'),cell=node('td','暂无查询结果');cell.colSpan=5;row.append(cell);fragment.append(row);}
+ body.replaceChildren(fragment);body.dataset.signature=signature;
+}
 $('login-form').addEventListener('submit',guard(async e=>{e.preventDefault();const p=$('password').value;$('password').value='';await api('login',{password:p,setup_token:$('setup-token').value});await connected();feedback('');}));
 $('settings-form').addEventListener('submit',guard(async e=>{e.preventDefault();await saveSettings();}));
 $('account-form').addEventListener('submit',guard(async e=>{e.preventDefault();const id=$('edit-id').value,row={id,api_key:$('edit-key').value,api_secret:$('edit-secret').value,address:$('edit-address').value,network:$('edit-network').value,selected:true,bnb_topup:true},rows=preservedRows(),existing=rows.find(a=>a.id===id);if(existing)Object.assign(existing,row,{selected:existing.selected,bnb_topup:existing.bnb_topup});else rows.push(row);await api('accounts',{accounts:rows});closeAccount();await refresh();}));
@@ -252,7 +259,7 @@ for(const id of ['volume-start','volume-end']){const input=$(id);const format=()
 $('volume-form').onsubmit=async e=>{e.preventDefault();const button=$('volume-save');button.disabled=true;try{const dates={start_date:normalizeVolumeDate($('volume-start').value),end_date:normalizeVolumeDate($('volume-end').value)};if(dates.start_date&&dates.end_date&&dates.start_date>dates.end_date)throw Error('开始日期不能晚于结束日期');const result=await api('volume_settings',dates);state.volume_query=result.dates;$('volume-dialog').close();await refresh();feedback('查询条件已保存，点击“查询成交额”即可使用。');}catch(e){$('volume-error').textContent=e.message;$('volume-error').hidden=false;}finally{button.disabled=false;}};
 $('volume-cancel').onclick=()=>$('volume-dialog').close();
 $('stop-all').onclick=guard(async()=>{await api('emergency_stop',{});feedback('已请求停止，等待订单清理确认。');await refresh();});
-$('select-all').onclick=guard(()=>selection(state.accounts.map(a=>({...a,selected:!state.accounts.every(x=>x.selected)}))));$('topup-all').onclick=guard(()=>selection(state.accounts.map(a=>({...a,bnb_topup:true}))));
+$('select-all').onclick=guard(()=>{const selected=!state.accounts.every(a=>a.selected);return selection(state.accounts.map(a=>({...a,selected})));});$('topup-all').onclick=guard(()=>selection(state.accounts.map(a=>({...a,bnb_topup:true}))));
 $('delete-selected').onclick=guard(()=>deleteAccounts(state.accounts.filter(a=>a.selected).map(a=>a.id)));$('add-account').onclick=()=>editAccount(null);$('edit-highlighted').onclick=guard(()=>{const a=state.accounts.find(a=>a.id===highlighted);if(!a)throw Error('请先选中一行账号');editAccount(a);});$('cancel-account').onclick=closeAccount;$('account-dialog').addEventListener('cancel',closeAccount);
 $('search-accounts').onclick=guard(searchAccounts);$('search').onkeydown=guard(e=>{if(e.key==='Enter'){e.preventDefault();return searchAccounts();}});$('clear-search').onclick=()=>{$('search').value='';$('search-result').textContent='';lastSearch='';$('search').focus();};
 $('account-list').onclick=()=>{$('account-list').focus({preventScroll:true});};$('account-list').addEventListener('paste',guard(async e=>{e.preventDefault();if(state.busy)throw Error('请先停止任务再导入账号');await importText(e.clipboardData.getData('text'));}));

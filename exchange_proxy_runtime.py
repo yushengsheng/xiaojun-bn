@@ -40,6 +40,11 @@ def _json_dump_text(payload: object) -> str:
 def _atomic_write_json(path: Path, payload: object) -> None:
     _atomic_write_text(path, _json_dump_text(payload), encoding="utf-8")
 
+
+class ProxyBindPermissionError(PermissionError):
+    """A local socket bind was denied, rather than a proxy executable."""
+
+
 class ExchangeProxyRuntime:
     _RUNTIME_PREPARE_LOCK = threading.Lock()
     _RUNTIME_HTTP_HEADERS = {
@@ -398,6 +403,13 @@ class ExchangeProxyRuntime:
         return text
 
     @staticmethod
+    def _bind_local_socket(sock, address) -> None:
+        try:
+            sock.bind(address)
+        except PermissionError as exc:
+            raise ProxyBindPermissionError(exc.errno, exc.strerror) from exc
+
+    @staticmethod
     def _allocate_local_port(*, require_udp: bool = False) -> int:
         last_error = None
         for _ in range(32):
@@ -405,11 +417,11 @@ class ExchangeProxyRuntime:
                 # Let the OS avoid UDP reservations before checking the same TCP port.
                 primary_type = socket.SOCK_DGRAM if require_udp else socket.SOCK_STREAM
                 with socket.socket(socket.AF_INET, primary_type) as sock:
-                    sock.bind(("127.0.0.1", 0))
+                    ExchangeProxyRuntime._bind_local_socket(sock, ("127.0.0.1", 0))
                     port = int(sock.getsockname()[1])
                     if require_udp:
                         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_sock:
-                            tcp_sock.bind(("127.0.0.1", port))
+                            ExchangeProxyRuntime._bind_local_socket(tcp_sock, ("127.0.0.1", port))
                     return port
             except OSError as exc:
                 if not require_udp:
@@ -888,7 +900,7 @@ class ExchangeProxyRuntime:
     def _ensure_sing_box_runtime(cls) -> Path:
         with cls._RUNTIME_PREPARE_LOCK:
             for path in cls._candidate_sing_box_paths():
-                if path.exists():
+                if path.is_file():
                     trusted = cls._trusted_sing_box_candidate(path)
                     if trusted is not None:
                         return trusted
@@ -923,7 +935,7 @@ class ExchangeProxyRuntime:
     def _ensure_hysteria_runtime(cls) -> Path:
         with cls._RUNTIME_PREPARE_LOCK:
             for path in cls._candidate_hysteria_paths():
-                if path.exists():
+                if path.is_file():
                     trusted = cls._trusted_hysteria_candidate(path)
                     if trusted is not None:
                         return trusted
@@ -952,13 +964,13 @@ class ExchangeProxyRuntime:
         env_path = os.environ.get("SING_BOX_PATH", "").strip()
         if env_path:
             p = Path(env_path)
-            if p.exists():
+            if p.is_file():
                 cls._verify_external_sing_box_override(p)
                 trusted = cls._trusted_sing_box_candidate(p)
                 if trusted is not None:
                     return cls._stage_bundled_runtime_if_needed(trusted, "sing-box")
         for p in cls._candidate_sing_box_paths():
-            if p.exists():
+            if p.is_file():
                 trusted = cls._trusted_sing_box_candidate(p)
                 if trusted is not None:
                     return cls._stage_bundled_runtime_if_needed(trusted, "sing-box")
@@ -980,13 +992,13 @@ class ExchangeProxyRuntime:
         env_path = os.environ.get("HYSTERIA_PATH", "").strip()
         if env_path:
             candidate = Path(env_path)
-            if candidate.exists():
+            if candidate.is_file():
                 cls._verify_external_hysteria_override(candidate)
                 trusted = cls._trusted_hysteria_candidate(candidate)
                 if trusted is not None:
                     return cls._stage_bundled_runtime_if_needed(trusted, "hysteria")
         for candidate in cls._candidate_hysteria_paths():
-            if candidate.exists():
+            if candidate.is_file():
                 trusted = cls._trusted_hysteria_candidate(candidate)
                 if trusted is not None:
                     return cls._stage_bundled_runtime_if_needed(trusted, "hysteria")
@@ -1008,14 +1020,14 @@ class ExchangeProxyRuntime:
         env_path = os.environ.get("XRAY_PATH", "").strip()
         if env_path:
             p = Path(env_path)
-            if p.exists():
+            if p.is_file():
                 return cls._stage_bundled_runtime_if_needed(p, "xray")
         for exe_name in cls._candidate_executable_names("xray"):
             which_path = shutil.which(exe_name)
             if which_path:
                 return cls._stage_bundled_runtime_if_needed(Path(which_path), "xray")
         for p in cls._candidate_xray_paths():
-            if p.exists():
+            if p.is_file():
                 return cls._stage_bundled_runtime_if_needed(p, "xray")
         raise RuntimeError("未找到 xray 可执行文件，请先安装 xray 或放到项目 bin/ 目录")
 
