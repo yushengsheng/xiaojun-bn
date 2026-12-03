@@ -7,8 +7,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = r'''
+from contextlib import ExitStack
 import gc
 import inspect
+import logging
 from pathlib import Path
 import re
 import socket
@@ -24,7 +26,8 @@ socket.socket.connect = forbid_network
 
 from linux_exchange.worker import Service
 
-with tempfile.TemporaryDirectory(prefix='redaction-lifecycle-') as temporary:
+with tempfile.TemporaryDirectory(prefix='redaction-lifecycle-') as temporary, ExitStack() as cleanup:
+    cleanup.callback(logging.shutdown)
     folder = Path(temporary)
     token = folder / 'setup-token'
     token.write_text('anonymous-initialization-code')
