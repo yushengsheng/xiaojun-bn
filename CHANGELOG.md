@@ -2,6 +2,25 @@
 
 ## 2026-12-03 v1.1.94 发布
 
+- 收尾确认本次测试进程为0，原项目程序PID52202及其父进程关系仍保持；仅清理本次3个隔离目录，9074份文件/链接、905个目录，共503405740字节（约480.08MiB），均已不存在。用户原环境、数据和程序未重启；后续文档提交仅同步交付记录。
+- 已正式发布并确认Latest：[v1.1.94](https://github.com/yushengsheng/xiaojun-bn/releases/tag/v1.1.94)，发布提交a3adc915d9eb8e16ae88ec974b36e7d199ee09e9。[唯一正式工作流47089659560](https://github.com/yushengsheng/xiaojun-bn/actions/runs/47089659560)的Linux/Windows两job均成功，Windows单文件与便携版包内GUI/代理自检通过，Linux在GitHub隔离环境完成既有安装验收；未操作用户服务器。
+- [源码CI47089642127](https://github.com/yushengsheng/xiaojun-bn/actions/runs/47089642127)两端均成功：Windows 792项/41平台条件跳过，macOS 792项/21条件跳过，均含四项漏洞审计并输出REGRESSION OK。首次Windows失败仅为测试临时日志清理，修复后原断言完整通过；没有绕过检查或换版本发布。
+- 六项正式资产下载后均通过GitHub API大小与SHA256核对；Windows独立EXE与ZIP内EXE一致，两个包版本v1.1.94，797个PYZ模块清单一致，12项运行资源、30份发行元数据、39项许可证/NOTICE及三代理可信哈希完整。Linux归档93份源码与发布提交逐字节一致，97项清单和98个归档文件一致；SHA256SUMS、内外安装器、版本及三代理Linux x86_64 ELF/可信哈希通过；未发现运行数据、日志或路径穿越。
+- 本轮业务、资金、线程、恢复和回收边际未改变。源码已上传，Windows/Linux正式资产已发布；macOS仅完成源码与本机GUI验证，无独立macOS正式安装包。没有自动更新已安装客户端或重启原程序。
+
+已下载正式资产校验记录：
+
+| 文件 | 字节 | SHA256 |
+| --- | ---: | --- |
+| install-linux.sh | 10197 | abf136093f16ac85e59da6fb5f2f0e10f602f16852450f3aacc6a2dd5646ddbc |
+| SHA256SUMS | 187 | c378f893496466052e8ca33c10cf103b4e625b7cf2c3b7a5422c6fc81971491d |
+| xiaojun-bn-v1.1.94-linux-amd64.tar.gz | 41405933 | 589bc05b6af3eba8848ae7823dfac2882fb46442cc7db715ed9328aeed6d114f |
+| xiaojun-bn-v1.1.94-windows-x64-portable.zip | 68571801 | 64598bc104f7f95c5af279d5541cf70dbdc2f2420a329778c73b66a11bc237c5 |
+| xiaojun-bn-v1.1.94-windows-x64.exe | 66839379 | 6c02e4318422bfbb9e1bd588c87a1960d475d9c188ac28fd9ed80d352c5bc940 |
+| xiaojun-bn-v1.1.94-windows-x64.zip | 66414136 | 97d5eaee19234bcc34a986829bbceea3869a343eea0fcd56696b06003628f42e |
+
+- 测试清理修复经独立复核、3项专项和旧/新句柄故障对照通过后，重新执行固定完整门禁：169.51秒，792项（771通过/21条件跳过），四审计及真实GUI/代理自检通过，REGRESSION OK。198份文件冻结一致；恢复提交a3adc915d9eb8e16ae88ec974b36e7d199ee09e9已推送main并按护栏重建同版本标签。新唯一正式运行47089659560、源码CI47089642127最终均成功，资产核验结果见上。
+
 - 发布最终工作树完成固定完整门禁，退出0、199.42秒、792项（771通过/21条件跳过），四项依赖审计及真实浏览器/macOS GUI/两代理自检通过，REGRESSION OK，无权限跳过。198份文件与原项目逐字节一致，28项预期改动整体提交为cc509022eb32089e5e97b1dec31bbbea42f525e5；main与v1.1.94远端标签均指向该提交。
 - 首次[源码CI](https://github.com/yushengsheng/xiaojun-bn/actions/runs/47087034731)的macOS检查通过，Windows三个新增脱敏生命周期测试在全部业务断言通过后，因日志句柄未关闭而无法删除临时文件。已取消[首次发布运行](https://github.com/yushengsheng/xiaojun-bn/actions/runs/47087379055)，API确认尚无v1.1.94 Release；仅补测试子进程退出时先关闭日志的清理顺序，保留全部断言，不修改生产行为、不跳过测试。按同版本恢复规则重新执行完整门禁和发布。
 
