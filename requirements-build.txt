@@ -2,7 +2,7 @@
 -r requirements-linux.txt
 httpx==0.28.1
 altgraph==0.17.5
-packaging==24.2
+packaging==26.2
 pefile==2024.8.26
 pip-audit==2.10.1
 pyinstaller==6.17.0
