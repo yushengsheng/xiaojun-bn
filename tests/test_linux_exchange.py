@@ -32,6 +32,9 @@ class LinuxServerTests(unittest.TestCase):
     def test_compact_panel_updates_and_stream_reconnect(self):
         self.run_case("panel_updates")
 
+    def test_panel_deltas_compression_and_action_receipts(self):
+        self.run_case("panel_deltas")
+
     def test_credentials_authentication_and_sessions(self):
         self.run_case("auth")
 

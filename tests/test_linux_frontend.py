@@ -234,7 +234,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const assetMutations=observer.takeRecords().length;observer.disconnect();
   if(assetMutations)throw Error('unchanged 1000-row assets produced '+assetMutations+' DOM mutations across 20 snapshots');
   const activeStream=events,table=document.getElementById('accounts');
-  if(!activeStream.url.includes('compact=1'))throw Error('missing compact stream');
+  if(!activeStream.url.includes('compact=1')||!activeStream.url.includes('delta=1'))throw Error('missing compact stream');
   const push=data=>activeStream.state({data:JSON.stringify({...data,server_time:++assetTime})});
   const {accounts:rows,assets:unused,...tick}=fakeState;
   await push({...fakeState,assets:largeAssets,tables_version:'a'});
@@ -255,21 +255,63 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   if(log.children.length!==1500)throw Error('log filter lost history');
   document.getElementById('clear-view').click();
   if(log.textContent||errLog.textContent)throw Error('log clear failed');
-  await push({...tick,tables_version:'a',busy:true});
+  const secondAsset=assets.children[1];
+  await push({...tick,tables_base:'a',tables_version:'b',account_updates:{0:{active:true,status:'live'}},
+    asset_updates:{0:{...largeAssets[0],total_usdt:'987'}}});
+  if(table.firstElementChild!==firstRow||firstRow.children[6].textContent!=='live'||!firstRow.classList.contains('running')||
+     assets.children[1]!==secondAsset||assets.children[0].lastElementChild.textContent!=='987')throw Error('row delta lost or replaced unrelated DOM');
+  const previousFetch=window.fetch,requests=[];
+  window.fetch=async(url,options)=>{
+   requests.push(url);
+   if(requests.length!==1||!url.startsWith('/api/selection?')||!url.includes('tables_version=b')||
+      options.method!=='POST'||JSON.parse(options.body).accounts[0].selected!==false)throw Error('unexpected selection request');
+   return {ok:true,json:async()=>({saved:true,panel:{...tick,server_time:++assetTime,tables_base:'b',tables_version:'c',
+      account_updates:{0:{selected:false}},asset_updates:{0:null}}})};
+  };
+  try{await selection([{...state.accounts[0],selected:false}]);}finally{window.fetch=previousFetch;}
+  if(requests.length!==1||state.accounts[0].selected||firstRow.querySelector('input').checked||
+     assets.children.length!==999||assets.firstElementChild!==secondAsset)throw Error('action did not apply its own receipt');
+  await push({...tick,tables_base:'b',tables_version:'c',account_updates:{0:{selected:true}},asset_updates:{}});
+  if(state.accounts[0].selected)throw Error('duplicate stream delta applied over receipt');
+  await activeStream.state({data:JSON.stringify({...fakeState,server_time:assetTime-3})});
+  if(state.accounts[0].selected)throw Error('late update overwrote receipt');
+  await push({...tick,tables_version:'c',busy:true});
   if(!table.querySelectorAll('input')[1].disabled)throw Error('busy state did not update');
   fakeState.server_time=++assetTime;
-  await push({...tick,tables_version:'missing'});
+  let fallbacks=0;
+  window.fetch=async(url,options)=>{
+   if(url.includes('tables_version=')||options.method==='POST')throw Error('recovery must only read a full snapshot');
+   fallbacks++;await Promise.resolve();return previousFetch(url,options);
+  };
+  try{
+   await Promise.all([push({...tick,tables_version:'missing'}),
+                      push({...tick,tables_base:'stale',tables_version:'d',account_updates:{},asset_updates:{}})]);
+  }finally{window.fetch=previousFetch;}
+  if(fallbacks!==1)throw Error('recovery requests were not coalesced');
   if(state.accounts.length!==1||state.busy||state.assets!==fakeState.assets)throw Error('missing baseline not recovered');
   if('api_key' in preservedRows()[0]||'status' in preservedRows()[0])throw Error('editor sent view-only fields');
   signedOut();
   await push({...fakeState,assets:largeAssets});
   if(table.children.length||table.dataset.signature||state)throw Error('closed stream restored account data');
   if(assets.children.length)throw Error('signed-out asset results retained');
-  fakeState.assets=assetValues;fakeState.server_time=++assetTime;await connected();
+  fakeState.assets=assetValues;fakeState.tables_version='baseline';fakeState.server_time=++assetTime;await connected();
+  if(!events.url.includes('tables_version=baseline'))throw Error('opening stream requested a duplicate full table');
   if(document.getElementById('console').hidden||assets.children.length!==2)throw Error('asset results not restored after reconnect');
   if(table.children.length!==1)throw Error('same accounts not restored after reconnect');
   assetState({});
   if(assets.children.length!==1||assets.firstElementChild.textContent!=='暂无查询结果')throw Error('cleared asset results retained');
+  const bulk=Array.from({length:2788},(_,i)=>({...rows[0],id:'fixture-'+i,index:i+1}));
+  render({...fakeState,accounts:bulk,tables_version:'bulk',server_time:++assetTime});
+  const held=table.children[2011],adjacent=table.children[2012];
+  const watch=new MutationObserver(()=>{});watch.observe(table,{childList:true});
+  render({...tick,server_time:++assetTime,tables_base:'bulk',tables_version:'bulk2',
+          account_updates:{2011:{status:'one row',active:true,bnb_topup:false}},asset_updates:{}});
+  if(watch.takeRecords().length||held!==table.children[2011]||table.children[2012]!==adjacent||
+     held.children[6].textContent!=='one row'||held.querySelectorAll('input')[1].checked)throw Error('large table rebuilt or wrong row');
+  watch.disconnect();
+  held.querySelector('button').click();
+  if([...document.querySelectorAll('#account-menu button')].find(b=>b.textContent==='停止')?.disabled!==false)throw Error('menu used stale activity');
+  closeMenu();
   if(errors.length)throw Error(errors.join(' / '));
   finish('ok');
  }catch(e){finish('error: '+e.message)}

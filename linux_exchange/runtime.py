@@ -10,6 +10,7 @@ import heapq
 import itertools
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -162,6 +163,10 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         self._pending_timer_tokens = set()
         self.notices = deque(maxlen=40)
         self._table_revision = Value(0)
+        self._panel_id = uuid.uuid4().hex
+        # Only the worker dispatch thread accesses these masked projections.
+        # Concurrent tabs may still be one or two updates behind the stream.
+        self._panel_history = deque(maxlen=3)
         self.accounts = []
         self.total_asset_results = {}
         self.onchain_page = None
@@ -298,17 +303,48 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         if previous != acc["batch_active"]:
             self._table_revision.increment()
 
-    def panel_tables(self, *, compact=False, previous=None):
-        # Read the revision before projecting. A concurrent change must also
-        # invalidate the next poll. Lengths cover clears, including a fresh asset run.
+    def panel_tables(self, *, compact=False, previous=None, delta=False):
+        # Capture the revision first. A write during projection must invalidate
+        # the next poll, including writes to an already projected row.
         with self._result_file_lock:
             version = f"{self._table_revision.get()}:{len(self.accounts)}:{len(self.total_asset_results)}"
+            if compact and delta:
+                version = f"{self._panel_id}:{version}"
             tables = {"tables_version": version} if compact else {}
             if compact and version == previous:
                 return tables
-            tables["assets"] = {str(k): dict(v) for k, v in self.total_asset_results.items()}
-        tables["accounts"] = self.account_records()
-        return tables
+            latest = self._panel_history[-1] if compact and delta and self._panel_history else None
+            if not latest or latest["tables_version"] != version:
+                assets = {str(k): dict(v) for k, v in self.total_asset_results.items()}
+                latest = None
+        if latest is None:
+            latest = dict(tables, assets=assets, accounts=self.account_records())
+            if not (compact and delta):
+                return latest
+            self._panel_history.append(latest)
+        baseline = next((t for t in self._panel_history if t["tables_version"] == previous), None)
+        if baseline is None:
+            return latest
+        return self._panel_delta(baseline, latest)
+
+    @staticmethod
+    def _panel_delta(baseline, latest):
+        # Only patch the same ordered account list. Never map a row to a new identity.
+        old, new = baseline["accounts"], latest["accounts"]
+        if len(old) != len(new):
+            return latest
+        rows = {}
+        for pos, (before, after) in enumerate(zip(old, new)):
+            if before["id"] != after["id"]:
+                return latest
+            if before != after:
+                rows[str(pos)] = {k: v for k, v in after.items() if before[k] != v}
+        assets = latest["assets"]
+        old_assets = baseline["assets"]
+        results = {k: assets.get(k) for k in old_assets.keys() | assets.keys()
+                   if old_assets.get(k) != assets.get(k)}
+        return dict(tables_version=latest["tables_version"], tables_base=baseline["tables_version"],
+                    account_updates=rows, asset_updates=results)
 
     def account_records(self):
         return [dict(id=a["id"], index=i, api_key=self._mask_key(a["api_key"]),
@@ -377,6 +413,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
                         a["status_var"].set(old["status_var"].get())
                     self.account_meta[a["id"]] = dict(selected=selected, bnb_topup=topup)
                 self.save_settings()
+            self._panel_history.clear()
         except Exception:
             self.account_store.accounts = old_entries
             self.accounts, self.account_meta = old_accounts, old_meta
@@ -474,6 +511,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         self.notices.append(values)
 
     def _clear_exchange_account_ui_state(self):
+        self._panel_history.clear()
         self.accounts.clear()
         self.account_meta.clear()
         self.account_store.accounts = []
@@ -514,6 +552,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
     def close_idle(self):
         if self.busy or self._managed_threads_snapshot():
             raise ValueError("后台任务或清理尚未完成")
+        self._panel_history.clear()
         stop_ui_bridge(self)
         self.exchange_proxy_runtime.stop()
         self._clear_current_binance_client()

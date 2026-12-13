@@ -616,10 +616,108 @@ def panel_updates():
                 assert ('"accounts":' in await anext(iterator)) == (not compact)
             finally:
                 await iterator.aclose()
+        first = call("state", {"compact": True, "delta": True})
+        response = await events(request, compact=True, delta=True, tables_version=first["tables_version"])
+        iterator = response.body_iterator
+        try:
+            assert '"accounts":' not in await anext(iterator)
+            r._set_account_status(account, "stream update")
+            event = json.loads((await anext(iterator)).split("data: ", 1)[1])
+            assert event["tables_base"] == first["tables_version"]
+            assert event["account_updates"] == {"0": {"status": "stream update"}}
+            assert "accounts" not in event and "assets" not in event
+        finally:
+            await iterator.aclose()
     asyncio.run(streams())
     call("accounts", {"accounts": []})
     assert changed()["accounts"] == []
     r.close_idle()
+
+
+def panel_deltas():
+    from fastapi.testclient import TestClient
+    from linux_exchange.web import create_app
+
+    service, call, login = fixture()
+    runtime = service.runtime
+    origin = "https://panel.test"
+    headers = {"Origin": origin, "X-CSRF-Token": login["csrf"]}
+    opts = {"compact": 1, "delta": 1}
+
+    def rpc(method, payload, **auth):
+        return service.dispatch(dict(method=method, payload=payload, **auth))
+
+    def cursor(table):
+        return dict(opts, since=table["seq"], tables_version=table["tables_version"])
+
+    with TestClient(create_app(origin=origin, rpc=rpc), base_url=origin) as client:
+        assert client.get("/api/state", params=opts).status_code == 401
+        client.cookies.set("exchange_session", login["token"])
+        call("import_accounts", {"text": "\n".join(
+            f"panel-fixture-{i:08d}|fixture-value-{i}|{'x'*42}|BSC" for i in range(2, 2788))})
+        def read(params):
+            response = client.get("/api/state", params=params, headers={"Accept-Encoding": "gzip"})
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert "fixture-value-" not in response.text
+            return response
+
+        full = read(opts)
+        first = full.json()
+        assert first["accounts"] == call("state")["accounts"] and len(first["accounts"]) == 2788
+        assert full.headers["content-encoding"] == "gzip"
+        assert int(full.headers["content-length"]) < len(full.content) // 2
+        plain = client.get("/api/state", params=opts, headers={"Accept-Encoding": "gzip;q=0"})
+        assert "content-encoding" not in plain.headers and plain.json()["accounts"] == first["accounts"]
+        assert len(read(cursor(first)).content) < len(full.content) // 50
+        assert "accounts" in read(dict(cursor(first), tables_version="unknown")).json()
+
+        row = first["accounts"][1200]
+        choose = {"accounts": [dict(id=row["id"], selected=False, bnb_topup=False)]}
+        assert client.post("/api/selection", params=cursor(first), json=choose,
+                           headers={"Origin": origin}).status_code == 403
+        response = client.post("/api/selection", params=cursor(first), json=choose, headers=headers)
+        assert response.json()["saved"] and len(response.content) < len(full.content) // 50
+        patch1 = response.json()["panel"]
+        assert patch1["tables_base"] == first["tables_version"]
+        assert patch1["account_updates"] == {"1200": {"selected": False, "bnb_topup": False}}
+        assert "accounts" not in patch1 and "assets" not in patch1
+        a = runtime.accounts[1200]
+        runtime._set_account_status(a, "changed")
+        runtime._set_account_batch_active(a, True)
+        runtime.record_total_asset(1201, a["api_key"], "", "BSC", 12)
+        patch2 = read(cursor(patch1)).json()
+        assert patch2["account_updates"] == {"1200": {"status": "changed", "active": True}}
+        assert list(patch2["asset_updates"]) == ["1201"]
+        other = read(cursor(first)).json()
+        assert other["tables_base"] == first["tables_version"]
+        assert other["account_updates"]["1200"] == {**patch1["account_updates"]["1200"],
+                                                     **patch2["account_updates"]["1200"]}
+        assert other["asset_updates"] == patch2["asset_updates"]
+        runtime.record_total_asset(1201, a["api_key"], "", "BSC", 13)
+        changed = read(cursor(patch2)).json()
+        assert changed["account_updates"] == {} and str(changed["asset_updates"]["1201"]["total_usdt"]) == "13"
+        runtime.total_asset_results = {}
+        cleared = read(cursor(changed)).json()
+        assert cleared["asset_updates"] == {"1201": None}
+        assert "accounts" in read(cursor(first)).json()  # expired baseline
+        assert len(runtime._panel_history) == 3
+        # A lost acknowledgement must still be replayable with a different view cursor.
+        stop = command("stop", accounts=[row["id"]])
+        with patch.object(runtime, "stop_accounts", wraps=runtime.stop_accounts) as stopping:
+            with patch.object(service, "state", side_effect=RemoteError("offline", 503)):
+                result = client.post("/api/command", params=cursor(cleared), json=stop, headers=headers).json()
+            assert result["accepted"] and "panel" not in result
+            retry = client.post("/api/command", params=cursor(changed), json=stop, headers=headers).json()
+            assert retry["replay"] and retry["accepted"] and stopping.call_count == 1
+        assert "panel" not in client.post("/api/settings", json={"settings": {}}, headers=headers).json()
+        # Same count, different order must not apply a status to the wrong account.
+        call("accounts", {"accounts": [{"id": r["id"]} for r in reversed(first["accounts"])]})
+        reordered = read(cursor(retry["panel"])).json()
+        assert reordered["accounts"][0]["id"] == first["accounts"][-1]["id"]
+        call("accounts", {"accounts": []})
+        assert read(cursor(reordered)).json()["accounts"] == []
+    runtime.close_idle()
+    assert not runtime._panel_history
 
 
 def large_account_import():

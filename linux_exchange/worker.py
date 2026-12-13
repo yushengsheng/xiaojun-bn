@@ -301,7 +301,7 @@ class Service:
                 raise RemoteError("请求校验失败", 403)
         return key, session
 
-    def state(self, since=0, *, compact=False, tables_version=None):
+    def state(self, since=0, *, compact=False, tables_version=None, delta=False):
         r = self.runtime
         settings = dict(r.settings)
         proxy_configured = bool(settings.pop("exchange_proxy", ""))
@@ -310,7 +310,7 @@ class Service:
         with self.log_lock:
             logs = [dict(x) for x in self.logs if x["seq"] > since]
             sequence = self.log_seq
-        tables = r.panel_tables(compact=compact, previous=tables_version)
+        tables = r.panel_tables(compact=compact, previous=tables_version, delta=delta)
         return dict(boot=self.boot, busy=r.busy, status=str(r.status_var.get()),
                     summary=str(r.exchange_batch_summary_var.get()),
                     settings=settings, proxy_configured=proxy_configured,
@@ -426,7 +426,8 @@ class Service:
             if method == "state":
                 since = payload.get("since", 0)
                 if payload.get("compact") is True:
-                    return self.state(since, compact=True, tables_version=payload.get("tables_version"))
+                    return self.state(since, compact=True, tables_version=payload.get("tables_version"),
+                                      delta=payload.get("delta") is True)
                 return self.state(since)
             if method == "command":
                 return self._command(payload)

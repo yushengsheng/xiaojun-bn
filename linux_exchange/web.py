@@ -1,5 +1,6 @@
 """Small HTTPS-facing management API. No credentials or keys are stored here."""
 import asyncio
+import gzip
 import json
 import os
 import re
@@ -7,12 +8,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from app_version import get_app_version
 from .ipc import call, RemoteError, MAX_MESSAGE
 MAX_BODY = 2 * 1024 * 1024
+PANEL_MUTATIONS = {"selection", "settings", "volume_settings", "command", "emergency_stop",
+                   "accounts", "import_accounts"}
 
 STATIC = Path(__file__).with_name("static")
 MUTATIONS = {"command", "settings", "volume_settings", "accounts", "import_accounts", "selection", "proxy_test",
@@ -105,14 +108,36 @@ def create_app(*, origin=None, rpc=call):
     async def session(request: Request):
         return await invoke(request, "session", csrf=False)
 
+    def panel_cursor(since, compact, delta, tables_version):
+        cursor = {"since": since, "compact": compact}
+        if compact and delta:
+            cursor.update(delta=True, tables_version=tables_version)
+        return cursor
+
+    async def panel_response(request, value):
+        # Only compress the opt-in panel protocol. Never buffer events or
+        # compress authentication, account keys or export responses.
+        encodings = request.headers.get("accept-encoding", "").lower().split(",")
+        if "gzip" not in {item.strip() for item in encodings}:
+            return value
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode()
+        headers = {"Vary": "Accept-Encoding"}
+        if len(raw) >= 4096:
+            raw = await run_in_threadpool(gzip.compress, raw, compresslevel=1)
+            headers["Content-Encoding"] = "gzip"
+        return Response(raw, media_type="application/json", headers=headers)
+
     @app.get("/api/state")
-    async def state(request: Request, since: int = 0, compact: bool = False):
-        return await invoke(request, "state", {"since": since, "compact": compact}, csrf=False)
+    async def state(request: Request, since: int = 0, compact: bool = False,
+                    delta: bool = False, tables_version: str = ""):
+        cursor = panel_cursor(since, compact, delta, tables_version)
+        value = await invoke(request, "state", cursor, csrf=False)
+        return await panel_response(request, value) if compact and delta else value
 
     @app.get("/api/events")
-    async def events(request: Request, since: int = 0, compact: bool = False):
-        # Each new connection starts with complete tables, even on SSE reconnect.
-        cursor = {"since": since, "compact": compact}
+    async def events(request: Request, since: int = 0, compact: bool = False,
+                     delta: bool = False, tables_version: str = ""):
+        cursor = panel_cursor(since, compact, delta, tables_version)
         first = await invoke(request, "state", cursor, csrf=False)
         async def stream():
             nonlocal first
@@ -132,10 +157,20 @@ def create_app(*, origin=None, rpc=call):
                                  headers={"X-Accel-Buffering": "no"})
 
     @app.post("/api/{method}")
-    async def mutation(method: str, request: Request):
+    async def mutation(method: str, request: Request, tables_version: str = "", since: int = 0):
         if method not in MUTATIONS:
             raise RemoteError("接口不存在", 404)
         result = await invoke(request, method, await body(request))
+        if method in PANEL_MUTATIONS and tables_version:
+            # Read after acknowledgement. The cursor is separate from the
+            # command payload and never changes its idempotency digest.
+            try:
+                cursor = panel_cursor(since, True, True, tables_version)
+                panel = await invoke(request, "state", cursor, csrf=False)
+                return await panel_response(request, {**result, "panel": panel})
+            except (RemoteError, ValueError, TypeError, OSError):
+                # A failed view refresh must not turn an accepted command into a retry.
+                pass
         response = JSONResponse(result)
         if method in {"logout", "lock", "change_password"}:
             response.delete_cookie("exchange_session", secure=True, httponly=True, samesite="strict")
