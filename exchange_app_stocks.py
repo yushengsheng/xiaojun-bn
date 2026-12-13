@@ -81,7 +81,7 @@ class ExchangeAppStocksMixin:
         if batch and require_confirm and not interaction_for(self, messagebox).askyesno("执行股票交易", f"对{len(selected)}个账号执行 {settings.symbol} 自动限价 {settings.rounds}轮。\n买入=卖一+1步长；卖出=买一-1步长。\n开始前将现货可用USDC全部划转到资金账户，所有轮次使用资金账户。\n每轮金额：{settings.amount or '全部任务可用资金'}；不兑换USDT，不自动提现。"):
             return
         self.stop_event = threading.Event()
-        gate = SharedRateLimitGate(rate_wait, stop_event=self.stop_event)
+        gate = SharedRateLimitGate.for_task(self, rate_wait, stop_event=self.stop_event)
         self._batch_task_active = True
         if batch:
             self._begin_batch_summary_tracking(action_label="股票交易", runner="run_selected_accounts",

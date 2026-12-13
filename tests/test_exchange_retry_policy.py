@@ -9,18 +9,9 @@ import unittest
 
 import requests
 
-from exchange_app_batch import ExchangeAppBatchMixin
+from types import SimpleNamespace
+from unittest.mock import patch
 from exchange_binance_client import BinanceAPIError, BinanceClient, SharedRateLimitGate
-from exchange_constants import (
-    TRADE_ACCOUNT_TYPE_EARN,
-    TRADE_ACCOUNT_TYPE_FUTURES,
-    TRADE_ACCOUNT_TYPE_SPOT,
-    TRADE_MODE_CONVERT,
-    TRADE_MODE_LADDER,
-    TRADE_MODE_LIMIT,
-    TRADE_MODE_MARKET,
-    TRADE_MODE_PREMIUM,
-)
 from retry_utils import RetryPolicy, run_with_retries
 
 
@@ -287,16 +278,79 @@ class ExchangeRetryPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "停止信号"):
             probe._run_request_with_retry(lambda: "unexpected", max_retries=1, delay=0)
 
-    def test_shared_gate_applies_to_all_trade_and_earn_modes(self):
-        uses_gate = ExchangeAppBatchMixin._uses_shared_rate_limit_gate
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_SPOT, TRADE_MODE_MARKET))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_SPOT, TRADE_MODE_CONVERT))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_FUTURES, TRADE_MODE_MARKET))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_SPOT, TRADE_MODE_LIMIT))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_SPOT, TRADE_MODE_PREMIUM))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_SPOT, TRADE_MODE_LADDER))
-        self.assertTrue(uses_gate(TRADE_ACCOUNT_TYPE_EARN, TRADE_MODE_MARKET))
+    def test_longest_limit_survives_stopped_task_and_shorter_reply(self):
+        owner = SimpleNamespace()
+        stop = threading.Event()
+        first = SharedRateLimitGate.for_task(owner, 10, stop_event=stop)
+        sibling = SharedRateLimitGate.for_task(owner, 10)
+        independent = SharedRateLimitGate.for_task(SimpleNamespace(), 10)
+        with patch("exchange_binance_client.time") as clock:
+            clock.time.return_value = 1800000000
+            clock.monotonic.return_value = 50
 
+            def advance(delay):
+                clock.monotonic.return_value += delay
+
+            clock.sleep.side_effect = advance
+            probe = _RequestRetryProbe(first)
+            exc = BinanceAPIError(-1003, "IP banned until 1800000120000.", status_code=418, retry_after=6)
+            limited, delay = probe._shared_rate_limit_details(exc, base="", path="")
+            self.assertTrue(limited)
+            first.pause(delay)
+            stop.set()
+            self.assertFalse(first.wait())
+            self.assertTrue(independent.wait())
+            sibling.pause(20)
+            clock.sleep.assert_not_called()
+            self.assertTrue(SharedRateLimitGate.for_task(owner, 10).wait())
+            clock.sleep.assert_called_once_with(120)
+
+    def test_http_deadlines_fallback_and_retry_after(self):
+        gate = SharedRateLimitGate(10)
+        probe = _RequestRetryProbe(gate)
+        response = requests.Response()
+        response.status_code = 418
+        response._content = b"IP banned until 1800000120"
+        error = requests.HTTPError(response=response)
+        with patch("exchange_binance_client.time.time", return_value=1800000000):
+            for value, expected in (("30", 120), ("130", 130), ("nan", 120), ("inf", 120),
+                                    ("invalid", 120), ("Fri, 15 Jan 2027 08:02:10 GMT", 130)):
+                with self.subTest(header=value):
+                    response.headers["Retry-After"] = value
+                    self.assertEqual(probe._shared_rate_limit_details(error, base="", path=""), (True, expected))
+            response._content = b"IP banned until 1799999000."
+            response.headers.clear()
+            self.assertEqual(gate.pause(probe._shared_rate_limit_details(error, base="", path="")[1]), 10)
+
+    def test_public_query_and_signed_time_sync_respect_limits(self):
+        with patch.object(BinanceClient, "_build_session"), patch("exchange_binance_client.time") as clock:
+            clock.monotonic.return_value = 0
+            clock.time.return_value = 1800000000
+            def advance(delay):
+                clock.monotonic.return_value += delay
+                clock.time.return_value += delay
+            clock.sleep.side_effect = advance
+            client = BinanceClient("fixture", "fixture", request_gate=SharedRateLimitGate(10))
+            def reply(code, body):
+                response = requests.Response()
+                response.status_code = code
+                response._content = body
+                return response
+            events = []
+            replies = iter([
+                reply(400, b'{"code":-1003,"msg":"banned until 1800000120000"}'),
+                reply(200, b'{"ok":true}'),
+                reply(429, b"rate limited"), reply(200, b'{"serverTime":1800000130000}'),
+                reply(200, b'{"balance":1}'),
+            ])
+            def get(url, **kwargs):
+                events.append(clock.monotonic())
+                return next(replies)
+            client.session.get.side_effect = get
+            with patch.object(BinanceClient, "_shared_server_time_offset_ms", {}):
+                self.assertTrue(client.public_get_query(client.spot, "/api/v3/time", max_retries=1)["ok"])
+                self.assertEqual(client.request_query(client.spot, "GET", "/api/v3/account", max_retries=1), {"balance":1})
+            self.assertEqual(events, [0, 120, 120, 130, 130])
 
 if __name__ == "__main__":
     unittest.main()

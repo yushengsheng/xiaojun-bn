@@ -163,6 +163,9 @@ window.EventSource = class {
 function finish(result){let marker=parent.document.createElement('meta');marker.id='smoke-result';marker.dataset.result=result;parent.document.head.append(marker);signalSmokeComplete('/__smoke_done__');}
 window.addEventListener('load',()=>setTimeout(async()=>{
  try {
+  const version=document.getElementById('server-version'),tab=document.querySelector('.active-tab');
+  if(version.textContent!=='1.1.96'||!version.getClientRects().length||
+     version.getBoundingClientRect().left<tab.getBoundingClientRect().right)throw Error('server version missing at top left');
   if(!document.getElementById('field-trade_mode'))throw Error('settings not rendered');
   if(document.getElementById('console').hidden)throw Error('console still hidden');
   if(document.getElementById('accounts').children.length!==1)throw Error('account missing');
@@ -239,6 +242,19 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   await push({...tick,tables_version:'a',seq:1,logs:[{seq:1,text:'fixture-log'}]});
   if(firstRow!==table.firstElementChild||assets.children.length!==1000||
      document.getElementById('logs').textContent!=='fixture-log')throw Error('heartbeat lost data');
+  const log=document.getElementById('logs'),errLog=document.getElementById('error-logs');
+  const rowsLog=Array.from({length:1500},(_,i)=>({seq:i+2,text:'🌐 123 失败 '+i,amount_spans:[[2,5]]}));
+  await push({...tick,tables_version:'a',seq:1501,logs:rowsLog});
+  const kept=log.children[1];
+  await push({...tick,tables_version:'a',seq:1502,logs:[{seq:1502,text:'last'}]});
+  if(log.firstElementChild!==kept||log.children.length!==1500||errLog.children.length!==1499||
+     kept.querySelector('.log-amount').textContent!=='123'||!log.textContent.endsWith('\\nlast'))throw Error('log trim or highlight failed');
+  document.getElementById('log-search').value='last';renderLogs();
+  if(log.textContent!=='last'||errLog.textContent)throw Error('log filtering failed');
+  document.getElementById('log-search').value='';renderLogs();
+  if(log.children.length!==1500)throw Error('log filter lost history');
+  document.getElementById('clear-view').click();
+  if(log.textContent||errLog.textContent)throw Error('log clear failed');
   await push({...tick,tables_version:'a',busy:true});
   if(!table.querySelectorAll('input')[1].disabled)throw Error('busy state did not update');
   fakeState.server_time=++assetTime;
@@ -265,6 +281,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
             (root / "app.js").write_bytes(script)
             (root / "style.css").write_bytes((STATIC / "style.css").read_bytes())
             html = (STATIC / "index.html").read_text(encoding="utf-8")
+            html = html.replace('<!--release-version-->', '1.1.96')
             data = (f'<script id="fixture-state" type="application/json">{json.dumps(fixture, ensure_ascii=False)}</script>'
                     f'<script id="fixture-schema" type="application/json">{json.dumps(schema, ensure_ascii=False)}</script>')
             html = html.replace('<link rel="stylesheet" href="/style.css">',

@@ -2,13 +2,15 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from app_version import get_app_version
 from .ipc import call, RemoteError, MAX_MESSAGE
 MAX_BODY = 2 * 1024 * 1024
 
@@ -70,9 +72,14 @@ def create_app(*, origin=None, rpc=call):
         result["peer"] = request.client.host if request.client else "unknown"
         return result
 
+    version = re.fullmatch(r"[vV]?([0-9]+\.[0-9]+\.[0-9]+)", get_app_version())
+    index = (STATIC / "index.html").read_text(encoding="utf-8").replace(
+        "<!--release-version-->", version.group(1) if version else "开发版",
+    )
+
     @app.get("/")
     async def page():
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse(index)
 
     @app.get("/app.js")
     async def script():

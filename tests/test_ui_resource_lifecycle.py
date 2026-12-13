@@ -27,6 +27,7 @@ class _BalanceOwner(ExchangeAppBatchMixin, ExchangeAppConfigMixin, ExchangeContr
         self._ui_bridge_lock = threading.RLock()
         self._ui_bridge_started = True
         self._ui_main_thread_id = threading.get_ident()
+        self.rate_limit_wait_var = Value('10')
         self.api_key_var = Value('fixture-key')
         self.api_secret_var = Value('fixture-secret')
         self.single_account_balances_var = Value('')

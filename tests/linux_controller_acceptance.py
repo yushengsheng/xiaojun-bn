@@ -8,6 +8,7 @@ import linux_exchange_cases as cases
 from exchange_constants import TRADE_MODE_OPTIONS
 s,call,_=cases.fixture();r=s.runtime
 client=Mock();client.key=r.accounts[0]['api_key']
+client.query_total_wallet_balance.return_value=(Decimal('100'),[])
 client.spot_asset_balance_decimal.return_value=Decimal('100')
 client.find_simple_earn_flexible_product.return_value={'productId':'TEST-PRODUCT'}
 client.subscribe_simple_earn_flexible_product.return_value={'purchaseId':'TEST-PURCHASE'}
@@ -30,8 +31,15 @@ rows=r.account_records();rows[0].update(api_key='',api_secret='',address='TEST-O
 try:
  with ExitStack() as stack:
   stack.enter_context(patch('requests.sessions.Session.request',side_effect=AssertionError('LIVE HTTP FORBIDDEN')))
-  stack.enter_context(patch.object(r,'_create_binance_client',return_value=client))
-  stack.enter_context(patch.object(r,'_ensure_trade_symbol_supported',return_value='USDT'))
+  factory=stack.enter_context(patch.object(r,'_create_binance_client',return_value=client))
+  def run(action):
+   factory.reset_mock()
+   r.execute(action);cases.wait_idle(s)
+   gates=[c.kwargs.get("request_gate") for c in factory.call_args_list]
+   assert gates and gates[0] is not None and gates[0].wait_seconds==17,action
+   assert all(gate is gates[0] for gate in gates),action
+  r.update_settings({"rate_limit_wait":17})
+  check_pair=stack.enter_context(patch.object(r,'_ensure_trade_symbol_supported',return_value='USDT'))
   stack.enter_context(patch.object(r,'wait_for_usdt',return_value=True))
   stack.enter_context(patch.object(r,'_assert_account_cleanup_finished'))
   stack.enter_context(patch.object(r,'_run_strategy_with_spot_statistics',return_value=({'withdraw_amount':0,'ladder_cleanup_confirmed':True,'market_round_failed_count':0},'')))
@@ -39,15 +47,18 @@ try:
   stack.enter_context(patch('exchange_app_batch.AutoLadderMarketObserver'))
   for mode in TRADE_MODE_OPTIONS:
    r.update_settings({'trade_account_type':'现货','trade_mode':mode,'spot_rounds':1,'premium_delta':'.01','bnb_fee_stop':'.001','min_delay':'0','max_delay':'0'})
-   r.execute('run');cases.wait_idle(s)
+   run('run')
    assert '成功1' in r.exchange_batch_summary_var.get(),(mode,r.accounts[0]['status_var'].get(),r.exchange_batch_summary_var.get())
    print('CONTROLLER OK',mode,flush=True)
-  r.update_settings({'trade_account_type':'合约'});r.execute('run');cases.wait_idle(s)
+  r.update_settings({'trade_account_type':'合约'});run('run')
   assert '成功1' in r.exchange_batch_summary_var.get(),r.accounts[0]['status_var'].get()
   print('CONTROLLER OK futures',flush=True)
   r.update_settings({'trade_account_type':'理财','earn_amount':'1'})
-  for action in ('run','earn_auto_subscribe','redeem_earn','withdraw','collect_bnb','query_volume'):
-   r.execute(action);cases.wait_idle(s)
+  for action in ('run','earn_auto_subscribe','redeem_earn','withdraw','collect_bnb','query_volume','query_assets'):
+   check_pair.reset_mock()
+   run(action)
+   if action in ('collect_bnb','query_assets'):
+    check_pair.assert_not_called()
    assert '失败' not in r.accounts[0]['status_var'].get(),(action,r.accounts[0]['status_var'].get())
    print('CONTROLLER OK',action,r.accounts[0]['status_var'].get(),flush=True)
  r.close_idle()

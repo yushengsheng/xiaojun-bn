@@ -133,9 +133,11 @@ class _MonthlyClient(BinanceClient):
 
 class _MonthlyApp(ExchangeAppBatchMixin):
     _delay_var_value = ExchangeAppBase._delay_var_value
+    _rate_limit_wait_seconds_value = ExchangeAppBase._rate_limit_wait_seconds_value
     _normalized_entry_text = staticmethod(ExchangeAppBase._normalized_entry_text)
 
     def __init__(self, account_count=1, threads=1):
+        self.rate_limit_wait_var = _Widget("10")
         self.worker_thread = None
         self.accounts = [{"api_key": str(i), "api_secret": "dummy"} for i in range(account_count)]
         self.account_stops = {acc["api_key"]: threading.Event() for acc in self.accounts}

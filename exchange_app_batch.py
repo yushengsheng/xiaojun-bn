@@ -112,14 +112,6 @@ class ExchangeAppBatchMixin(object):
         )
 
     @staticmethod
-    def _uses_shared_rate_limit_gate(trade_account_type: str, trade_mode: str) -> bool:
-        return trade_account_type in {
-            TRADE_ACCOUNT_TYPE_SPOT,
-            TRADE_ACCOUNT_TYPE_FUTURES,
-            TRADE_ACCOUNT_TYPE_EARN,
-        }
-
-    @staticmethod
     def _exchange_operation_scope(api_key: str) -> str:
         return exchange_operation_scope(api_key)
 
@@ -419,7 +411,7 @@ class ExchangeAppBatchMixin(object):
         validated_earn_product_id = ""
         effective_reprice_threshold = None
         runtime_stop_event = threading.Event()
-        request_gate = SharedRateLimitGate(rate_limit_wait_seconds, stop_event=runtime_stop_event)
+        request_gate = SharedRateLimitGate.for_task(self, rate_limit_wait_seconds, stop_event=runtime_stop_event)
         try:
             client = self._create_binance_client(
                 key,
@@ -427,42 +419,6 @@ class ExchangeAppBatchMixin(object):
                 request_gate=request_gate,
                 request_stop_event=runtime_stop_event,
             )
-            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
-                earn_product = client.find_simple_earn_flexible_product(
-                    settings.earn_asset,
-                    None if settings.earn_amount_all or settings.earn_auto_subscribe_only else settings.earn_amount_value,
-                )
-                validated_earn_product_id = str(earn_product.get("productId") or "").strip()
-            else:
-                quote_asset = self._ensure_trade_symbol_supported(
-                    client,
-                    settings.trade_account_type,
-                    settings.trade_mode,
-                    spot_symbol,
-                    settings.futures_symbol,
-                    settings.spot_rounds,
-                )
-            if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and settings.trade_mode in {
-                TRADE_MODE_LIMIT,
-                TRADE_MODE_PREMIUM,
-                TRADE_MODE_LADDER,
-                TRADE_MODE_AUTO_LADDER,
-            }:
-                premium_append_mode_enabled = (
-                    settings.trade_mode == TRADE_MODE_PREMIUM
-                    and settings.premium_order_count > 1
-                    and Decimal(str(settings.premium_append_threshold_value or "0")) > 0
-                )
-                if (not settings.premium_partial_fill) and premium_append_mode_enabled:
-                    effective_reprice_threshold = Decimal("0")
-                elif settings.reprice_threshold_value > 0:
-                    effective_reprice_threshold = client.normalize_price_delta(
-                        spot_symbol,
-                        settings.reprice_threshold_value,
-                        min_one_tick=True,
-                    )
-                else:
-                    effective_reprice_threshold = Decimal("0")
             if settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN:
                 self._assert_account_cleanup_finished(client, key)
         except Exception as e:
@@ -472,7 +428,63 @@ class ExchangeAppBatchMixin(object):
         required_quote_amount = None
         if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES and settings.futures_amount_value is not None and settings.futures_leverage > 0:
             required_quote_amount = settings.futures_amount_value / Decimal(str(settings.futures_leverage))
-        self._replace_current_binance_client(client)
+
+        # Network validation can itself hit an extended ban. Run it on the
+        # existing task thread so the desktop stop button remains responsive.
+        def run_checked(action):
+            nonlocal quote_asset, validated_earn_product_id, effective_reprice_threshold
+            try:
+                if settings.trade_account_type == TRADE_ACCOUNT_TYPE_EARN:
+                    earn_product = client.find_simple_earn_flexible_product(
+                        settings.earn_asset,
+                        None if settings.earn_amount_all or settings.earn_auto_subscribe_only else settings.earn_amount_value,
+                    )
+                    validated_earn_product_id = str(earn_product.get("productId") or "").strip()
+                else:
+                    quote_asset = self._ensure_trade_symbol_supported(
+                        client,
+                        settings.trade_account_type,
+                        settings.trade_mode,
+                        spot_symbol,
+                        settings.futures_symbol,
+                        settings.spot_rounds,
+                    )
+                if settings.trade_account_type == TRADE_ACCOUNT_TYPE_SPOT and settings.trade_mode in {
+                    TRADE_MODE_LIMIT,
+                    TRADE_MODE_PREMIUM,
+                    TRADE_MODE_LADDER,
+                    TRADE_MODE_AUTO_LADDER,
+                }:
+                    premium_append_mode_enabled = (
+                        settings.trade_mode == TRADE_MODE_PREMIUM
+                        and settings.premium_order_count > 1
+                        and Decimal(str(settings.premium_append_threshold_value or "0")) > 0
+                    )
+                    if (not settings.premium_partial_fill) and premium_append_mode_enabled:
+                        effective_reprice_threshold = Decimal("0")
+                    elif settings.reprice_threshold_value > 0:
+                        effective_reprice_threshold = client.normalize_price_delta(
+                            spot_symbol,
+                            settings.reprice_threshold_value,
+                            min_one_tick=True,
+                        )
+                    else:
+                        effective_reprice_threshold = Decimal("0")
+            except Exception as exc:
+                self._close_binance_client_instance(client)
+                def failed(message=str(exc)):
+                    self._restore_batch_ui_to_idle(status_text="状态：已停止" if runtime_stop_event.is_set() else "状态：初始化失败", finish_summary=False)
+                    if not runtime_stop_event.is_set():
+                        interaction_for(self, messagebox).showerror("错误", "Binance 连接初始化失败: %s" % message)
+                self._dispatch_ui(failed)
+                return
+            action()
+
+        def finish(error, status=""):
+            def publish():
+                self._replace_current_binance_client(client)
+                self._on_worker_finished(error, status)
+            self._dispatch_ui(publish, on_discard=lambda: self._close_binance_client_instance(client))
 
         logger.info("交易所单账号链路：%s", self._exchange_proxy_route_text())
         logger.info("单账号 API 限流等待已启用：%d 秒", rate_limit_wait_seconds)
@@ -569,9 +581,9 @@ class ExchangeAppBatchMixin(object):
                     failure_text = str(e)
                     logger.error("理财存入过程中出现异常: %s", e)
                 finally:
-                    self._dispatch_ui(lambda error=failure_text: self._on_worker_finished(error))
+                    finish(failure_text)
 
-            self.worker_thread = self._start_managed_thread(earn_worker, name="exchange-single-earn-subscribe")
+            self.worker_thread = self._start_managed_thread(lambda: run_checked(earn_worker), name="exchange-single-earn-subscribe")
             return
 
         strategy = create_strategy(
@@ -717,9 +729,9 @@ class ExchangeAppBatchMixin(object):
                 failure_text = str(e)
                 logger.error("运行过程中出现异常: %s", e)
             finally:
-                self._dispatch_ui(lambda error=failure_text, status=completion_status: self._on_worker_finished(error, status))
+                finish(failure_text, completion_status)
 
-        self.worker_thread = self._start_managed_thread(worker, name="exchange-single-run")
+        self.worker_thread = self._start_managed_thread(lambda: run_checked(worker), name="exchange-single-run")
     def _restore_batch_ui_to_idle(self, *, status_text: str, finish_summary: bool) -> None:
         self._batch_task_active = False
         self._clear_account_batch_runtime()
@@ -761,7 +773,15 @@ class ExchangeAppBatchMixin(object):
         self._restore_batch_ui_to_idle(status_text=status_text, finish_summary=True)
         if self.api_key_var.get().strip() and self.api_secret_var.get().strip():
             self.refresh_balances(silent=True)
+    def _balance_stop_event(self):
+        event = getattr(self, "_balance_stop", None)
+        if event is None or event.is_set():
+            self._balance_stop = threading.Event()
+        return self._balance_stop
+
     def stop_bot(self):
+        if getattr(self, "_balance_stop", None):
+            self._balance_stop.set()
         if self.stop_event:
             self.stop_event.set()
             logger.info("已请求停止任务")
@@ -778,12 +798,20 @@ class ExchangeAppBatchMixin(object):
                 interaction_for(self, messagebox).showerror("错误", "请先填写 API KEY 和 SECRET")
             return
 
+        try:
+            wait_seconds = self._rate_limit_wait_seconds_value()
+        except RuntimeError as exc:
+            if not silent:
+                interaction_for(self, messagebox).showerror("错误", str(exc))
+            return
+        request_gate = SharedRateLimitGate.for_task(self, wait_seconds, stop_event=self._balance_stop_event())
+
         def worker():
             client = None
             queued_for_ui = False
             try:
                 logger.info("交易所刷新余额链路：%s", self._exchange_proxy_route_text())
-                client = self._create_binance_client(key, secret)
+                client = self._create_binance_client(key, secret, request_gate=request_gate)
                 balances_text = self._query_account_asset_balances_text(client, fast=True)
                 if self._closing:
                     return
@@ -2094,6 +2122,7 @@ class ExchangeAppBatchMixin(object):
                 if getattr(self, "trade_volume_query_error", ""):
                     raise RuntimeError(self.trade_volume_query_error)
                 query_options = dict(getattr(self, "trade_volume_query_dates", {}))
+            rate_limit_wait_seconds = self._rate_limit_wait_seconds_value()
             start_time_ms, end_time_ms, period_label = trade_volume_time_range(query_options)
             base_asset = BinanceClient.get_spot_base_asset(symbol)
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
@@ -2106,7 +2135,7 @@ class ExchangeAppBatchMixin(object):
         query_label = "月成交额" if period_label == "近30天" else "成交额"
         summary_label = "月成交" if period_label == "近30天" else "成交"
         self.stop_event = threading.Event()
-        request_gate = SharedRateLimitGate(10, stop_event=self.stop_event)
+        request_gate = SharedRateLimitGate.for_task(self, rate_limit_wait_seconds, stop_event=self.stop_event)
         self._batch_task_active = True
         self._prepare_accounts_for_batch(selected)
         self.btn_start.config(state="disabled")
@@ -2488,6 +2517,7 @@ class ExchangeAppBatchMixin(object):
         try:
             min_delay = self._delay_var_value(self.min_delay_var, 1000, "最小")
             max_delay = self._delay_var_value(self.max_delay_var, 3000, "最大")
+            rate_limit_wait_seconds = self._rate_limit_wait_seconds_value()
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
         except (ValueError, RuntimeError) as e:
             interaction_for(self, messagebox).showerror("错误", str(e) or "参数格式不正确")
@@ -2506,6 +2536,7 @@ class ExchangeAppBatchMixin(object):
 
         logger.info("交易所批量赎回理财链路：%s", self._exchange_proxy_route_text())
         self.stop_event = threading.Event()
+        request_gate = SharedRateLimitGate.for_task(self, rate_limit_wait_seconds, stop_event=self.stop_event)
         self._batch_task_active = True
         self._begin_batch_summary_tracking(
             action_label="批量赎回理财",
@@ -2597,7 +2628,10 @@ class ExchangeAppBatchMixin(object):
                     if combined_stop.is_set():
                         set_final_status("已停止")
                     else:
-                        client = self._create_binance_client(acc["api_key"], acc["api_secret"])
+                        client = self._create_binance_client(
+                            acc["api_key"], acc["api_secret"],
+                            request_gate=request_gate, request_stop_event=combined_stop,
+                        )
                         set_status("查询活期理财...")
                         if not wait_for_position_query_slot(combined_stop):
                             set_final_status("已停止")
@@ -2815,6 +2849,7 @@ class ExchangeAppBatchMixin(object):
             max_delay = self._delay_var_value(self.max_delay_var, 3000, "\u6700\u5927")
             usdt_timeout = bounded_int(self.usdt_timeout_var.get(), "到账超时", minimum=0, maximum=86400)
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
+            rate_limit_wait_seconds = self._rate_limit_wait_seconds_value()
             if (not batch_total_asset_only) and (not batch_collect_bnb_mode):
                 trade_settings = (
                     dict(trade_settings_override)
@@ -2888,18 +2923,6 @@ class ExchangeAppBatchMixin(object):
             and settings.trade_mode == TRADE_MODE_MARKET
             and settings.market_stop_mode == MARKET_STOP_MODE_BNB
         )
-
-        use_shared_rate_limit_gate = bool(
-            trade_settings
-            and self._uses_shared_rate_limit_gate(settings.trade_account_type, settings.trade_mode)
-        )
-        try:
-            rate_limit_wait_seconds = (
-                self._rate_limit_wait_seconds_value() if use_shared_rate_limit_gate else 0
-            )
-        except RuntimeError as e:
-            interaction_for(self, messagebox).showerror("错误", str(e))
-            return
 
         configured_bnb_topup_amount_value = Decimal(str(bnb_topup_amount_value or "0"))
         show_bnb_topup_option = self._batch_supports_bnb_topup(
@@ -2995,13 +3018,8 @@ class ExchangeAppBatchMixin(object):
 
         logger.info("交易所批量链路：%s", self._exchange_proxy_route_text())
         self.stop_event = threading.Event()
-        batch_request_gate = (
-            SharedRateLimitGate(rate_limit_wait_seconds, stop_event=self.stop_event)
-            if use_shared_rate_limit_gate
-            else None
-        )
-        if batch_request_gate is not None:
-            logger.info("批次 API 限流共享等待已启用：%d 秒", rate_limit_wait_seconds)
+        batch_request_gate = SharedRateLimitGate.for_task(self, rate_limit_wait_seconds, stop_event=self.stop_event)
+        logger.info("批次 API 限流共享等待已启用：%d 秒", rate_limit_wait_seconds)
         self._batch_task_active = True
         if not preflight_required:
             self._begin_batch_summary_tracking(
@@ -3165,7 +3183,7 @@ class ExchangeAppBatchMixin(object):
                     )
                     trade_symbol = settings.futures_symbol if settings.trade_account_type == TRADE_ACCOUNT_TYPE_FUTURES else spot_symbol
                     quote_asset = str(validated_quote_asset or "").strip().upper()
-                    if (not batch_total_asset_only) and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN and (not quote_asset):
+                    if preflight_required and settings.trade_account_type != TRADE_ACCOUNT_TYPE_EARN and not quote_asset:
                         quote_asset = self._ensure_trade_symbol_supported(
                             client,
                             settings.trade_account_type,
@@ -3964,6 +3982,7 @@ class ExchangeAppBatchMixin(object):
 
         try:
             withdraw_buffer = finite_float(self.withdraw_buffer_var.get(), "提现预留", maximum=None)
+            rate_limit_wait_seconds = self._rate_limit_wait_seconds_value()
             max_threads = bounded_int(self.max_threads_var.get(), "线程数")
         except (ValueError, RuntimeError) as exc:
             interaction_for(self, messagebox).showerror("错误", str(exc) or "参数格式不正确")
@@ -3976,6 +3995,7 @@ class ExchangeAppBatchMixin(object):
 
         logger.info("交易所批量提现链路：%s", self._exchange_proxy_route_text())
         self.stop_event = threading.Event()
+        request_gate = SharedRateLimitGate.for_task(self, rate_limit_wait_seconds, stop_event=self.stop_event)
         self._batch_task_active = True
         self._begin_batch_summary_tracking(
             action_label="批量提现",
@@ -4034,7 +4054,10 @@ class ExchangeAppBatchMixin(object):
                         op_success = True
                     else:
                         set_status(f"提现 {coin}...")
-                        client = self._create_binance_client(acc["api_key"], acc["api_secret"])
+                        client = self._create_binance_client(
+                            acc["api_key"], acc["api_secret"],
+                            request_gate=request_gate, request_stop_event=combined_stop,
+                        )
                         if combined_stop.is_set():
                             set_status("已停止")
                             op_success = False

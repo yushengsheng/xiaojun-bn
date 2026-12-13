@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import math
+from email.utils import parsedate_to_datetime
 import re
 import threading
 import time
@@ -247,23 +249,34 @@ def retry_failed_operation(client, action):
         depths.remove(id(client))
 
 
+class _RateLimitWindow:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until = 0.0
+
+
 class SharedRateLimitGate:
-    def __init__(self, wait_seconds: float, *, stop_event=None):
+    def __init__(self, wait_seconds: float, *, stop_event=None, window=None):
         self.wait_seconds = max(0.0, float(wait_seconds or 0.0))
         self.stop_event = stop_event
-        self._lock = threading.Lock()
-        self._pause_until = 0.0
+        self._window = window or _RateLimitWindow()
+
+    @classmethod
+    def for_task(cls, owner, wait_seconds, *, stop_event=None):
+        # Share only the deadline. A stopped task must not cancel the next one.
+        window = vars(owner).setdefault("_exchange_rate_window", _RateLimitWindow())
+        return cls(wait_seconds, stop_event=stop_event, window=window)
 
     def pause(self, retry_after: float | None = None) -> float:
         try:
             required_wait = max(0.0, float(retry_after or 0.0))
         except (TypeError, ValueError):
             required_wait = 0.0
-        pause_seconds = max(self.wait_seconds, required_wait)
+        pause_seconds = max(self.wait_seconds, required_wait if math.isfinite(required_wait) else 0.0)
         now = time.monotonic()
-        with self._lock:
-            self._pause_until = max(self._pause_until, now + pause_seconds)
-            return max(0.0, self._pause_until - now)
+        with self._window.lock:
+            self._window.until = max(self._window.until, now + pause_seconds)
+            return max(0.0, self._window.until - now)
 
     def wait(self, stop_event=None, *, ignore_stop: bool = False) -> bool:
         effective_stop_event = None if ignore_stop else (stop_event or self.stop_event)
@@ -279,10 +292,11 @@ class SharedRateLimitGate:
         while True:
             if is_stopped():
                 return False
-            with self._lock:
-                remaining = self._pause_until - time.monotonic()
+            with self._window.lock:
+                remaining = self._window.until - time.monotonic()
             if remaining <= 0:
                 return not is_stopped()
+            remaining = min(remaining, threading.TIMEOUT_MAX)
             if effective_stop_event is not None:
                 try:
                     if effective_stop_event.wait(remaining):
@@ -430,7 +444,7 @@ class BinanceClient:
         start_ms = self._local_timestamp_ms()
         r = self.session.get(url, timeout=10)
         end_ms = self._local_timestamp_ms()
-        r.raise_for_status()
+        self._raise_public_error(r)
         data = r.json()
         try:
             server_time_ms = int(data.get("serverTime"))
@@ -449,7 +463,14 @@ class BinanceClient:
             if (not force) and cached_offset is not None and (now_mono - synced_at) < self.SERVER_TIME_CACHE_TTL_SECONDS:
                 return int(cached_offset)
 
-        offset_ms = self._fetch_server_time_ms(base_n)
+        while True:
+            self._wait_for_request_gate()
+            try:
+                offset_ms = self._fetch_server_time_ms(base_n)
+                break
+            except (BinanceAPIError, requests.HTTPError) as exc:
+                if not self._pause_if_limited(exc, base_n, self._server_time_path(base_n)):
+                    raise
         with cache_lock:
             type(self)._shared_server_time_offset_ms[base_n] = int(offset_ms)
             type(self)._shared_server_time_synced_at[base_n] = time.monotonic()
@@ -482,6 +503,8 @@ class BinanceClient:
             if cached_offset is not None:
                 offset_ms = int(cached_offset)
 
+        # Time synchronization can overlap a cooldown reported by a peer.
+        self._wait_for_request_gate()
         signed_params["timestamp"] = self._local_timestamp_ms() + int(offset_ms)
         signed_params["recvWindow"] = self.recv_window_ms
         signed_params["signature"] = self.sign(signed_params)
@@ -496,33 +519,44 @@ class BinanceClient:
     def _retry_after_from_response(response) -> float | None:
         if response is None:
             return None
-        try:
-            value = response.headers.get("Retry-After")
-            if value is None:
-                return None
-            return max(0.0, float(value))
-        except (AttributeError, TypeError, ValueError):
+        value = getattr(response, "headers", {}).get("Retry-After")
+        if value is None:
             return None
+        try:
+            seconds = float(value)
+        except (ValueError, TypeError):
+            try:
+                date = parsedate_to_datetime(str(value))
+                if date.tzinfo is None:
+                    return None
+                seconds = date.timestamp() - time.time()
+            except (TypeError, ValueError, OSError, OverflowError):
+                return None
+        return max(0.0, seconds) if math.isfinite(seconds) else None
+
+    @staticmethod
+    def _limit_delay(retry_after, message):
+        # Binance can send a Unix ban deadline only in the error text.
+        match = re.search(r"\bbanned\s+until\s+(\d{13}|\d{10})\b", str(message), re.I)
+        if not match:
+            return retry_after
+        stamp = match.group(1)
+        until = int(stamp) / (1000 if len(stamp) == 13 else 1)
+        return max(retry_after or 0.0, until - time.time(), 0.0)
 
     def _shared_rate_limit_details(self, exc: Exception, *, base: str, path: str) -> tuple[bool, float | None]:
-        status_code = None
-        retry_after = None
         if isinstance(exc, BinanceAPIError):
-            status_code = exc.status_code
-            retry_after = exc.retry_after
-            if exc.code in self.SHARED_RATE_LIMIT_ERROR_CODES:
-                return True, retry_after
-            is_convert_request = (
-                self._normalize_base_url(base) == self._normalize_base_url(self.spot)
+            convert_busy = (
+                exc.code == -1004 and self._normalize_base_url(base) == self._normalize_base_url(self.spot)
                 and str(path or "").startswith("/sapi/v1/convert/")
             )
-            if exc.code == -1004 and is_convert_request:
-                return True, retry_after
+            if convert_busy or exc.code in self.SHARED_RATE_LIMIT_ERROR_CODES or exc.status_code in self.SHARED_RATE_LIMIT_HTTP_STATUS_CODES:
+                return True, self._limit_delay(exc.retry_after, exc.msg)
         elif isinstance(exc, requests.exceptions.HTTPError):
-            response = getattr(exc, "response", None)
-            status_code = getattr(response, "status_code", None)
-            retry_after = self._retry_after_from_response(response)
-        return status_code in self.SHARED_RATE_LIMIT_HTTP_STATUS_CODES, retry_after
+            response = exc.response
+            if response is not None and response.status_code in self.SHARED_RATE_LIMIT_HTTP_STATUS_CODES:
+                return True, self._limit_delay(self._retry_after_from_response(response), response.text)
+        return False, None
 
     def _wait_for_request_gate(self, *, ignore_stop_event: bool = False) -> None:
         gate = getattr(self, "_request_gate", None)
@@ -615,16 +649,17 @@ class BinanceClient:
         finally:
             self._cleanup_request_depth = max(0, int(getattr(self, "_cleanup_request_depth", 1) or 1) - 1)
 
-    def _pause_for_shared_rate_limit(self, exc: Exception, retry_after: float | None) -> None:
-        gate = self._request_gate
+    def _pause_if_limited(self, exc: Exception, base: str, path: str) -> bool:
+        gate = getattr(self, "_request_gate", None)
         if gate is None:
-            return
-        remaining = gate.pause(retry_after)
-        logger.warning(
-            "检测到 Binance API 限流/繁忙保护，当前任务暂停 %.3g 秒后重试当前请求: %s",
-            remaining,
-            exc,
-        )
+            return False
+        limited, delay = self._shared_rate_limit_details(exc, base=base, path=path)
+        if not limited:
+            return False
+        remaining = gate.pause(delay)
+        logger.warning("检测到 Binance API 限流/繁忙保护，共享等待 %.3g 秒，期间暂停请求（%s）",
+                       remaining, exc.code if isinstance(exc, BinanceAPIError) else exc.response.status_code)
+        return True
 
     def _run_request_with_retry(
         self,
@@ -661,9 +696,7 @@ class BinanceClient:
             try:
                 return request_fn()
             except requests.exceptions.HTTPError as e:
-                is_rate_limited, retry_after = self._shared_rate_limit_details(e, base=base, path=path)
-                if self._request_gate is not None and is_rate_limited:
-                    self._pause_for_shared_rate_limit(e, retry_after)
+                if self._pause_if_limited(e, base, path):
                     if cleanup_owned:
                         raise
                     continue
@@ -688,11 +721,10 @@ class BinanceClient:
                 sleep_before_retry()
             except BinanceAPIError as e:
                 last_exception = e
+                limited = self._pause_if_limited(e, base, path)
                 if not replay_safe and self._is_uncertain_write_error(e):
                     raise ExchangeOperationFailedError(f"{path} 无法确认结果，按失败处理：{e}") from e
-                is_rate_limited, retry_after = self._shared_rate_limit_details(e, base=base, path=path)
-                if self._request_gate is not None and is_rate_limited:
-                    self._pause_for_shared_rate_limit(e, retry_after)
+                if limited:
                     if cleanup_owned:
                         raise
                     continue
@@ -739,6 +771,9 @@ class BinanceClient:
             if r.status_code == 200:
                 return data
 
+            if not isinstance(data, dict):
+                r.raise_for_status()
+                raise ValueError("交易所错误响应格式异常")
             err = BinanceAPIError(
                 data.get("code", -1),
                 data.get("msg", "Unknown"),
@@ -809,11 +844,12 @@ class BinanceClient:
     def _run_signed_request_once(self, base, method, path, params, *, timeout, max_retries, ignore_stop_event=False):
         replay_safe = method != "POST" or path in self.REPLAY_SAFE_POST_PATHS
         try:
-            return self._run_request_with_retry(
-                lambda: self._request_impl(base, method, path, params, timeout=timeout),
-                max_retries=max_retries, delay=self.DEFAULT_REQUEST_RETRY_DELAY_SECONDS,
-                base=base, path=path, ignore_stop_event=ignore_stop_event, replay_safe=replay_safe,
-            )
+            with self.cleanup_requests_after_stop() if ignore_stop_event else nullcontext():
+                return self._run_request_with_retry(
+                    lambda: self._request_impl(base, method, path, params, timeout=timeout),
+                    max_retries=max_retries, delay=self.DEFAULT_REQUEST_RETRY_DELAY_SECONDS,
+                    base=base, path=path, ignore_stop_event=ignore_stop_event, replay_safe=replay_safe,
+                )
         except ExchangeOperationFailedError:
             raise
         except Exception as exc:
@@ -842,11 +878,24 @@ class BinanceClient:
                 attempt += 1
                 self._wait_for_recovery(path, attempt, exc)
 
+    def _raise_public_error(self, response):
+        if response.status_code in self.SHARED_RATE_LIMIT_HTTP_STATUS_CODES:
+            response.raise_for_status()
+        if response.status_code >= 400:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and data.get("code") in self.SHARED_RATE_LIMIT_ERROR_CODES:
+                raise BinanceAPIError(data["code"], data.get("msg", ""), status_code=response.status_code,
+                                      retry_after=self._retry_after_from_response(response))
+            response.raise_for_status()
+
     def _public_get_impl(self, base, path, params=None, *, timeout: float = 15):
         params = params or {}
         url = base + path
         r = self.session.get(url, params=params, timeout=timeout)
-        r.raise_for_status()
+        self._raise_public_error(r)
         return r.json()
 
     def public_get_query(self, base, path, params=None, *, timeout: float = 6, max_retries: int | None = None, delay: float | None = None):

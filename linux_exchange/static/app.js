@@ -30,7 +30,7 @@ function signedOut(){
  closeMenu();if(resolveQuestion)finishQuestion(false);if(resolvePassword)finishPassword(null);
  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
  for(const id of ['password','import-text','edit-secret','edit-key','single-key','single-secret','single-address'])$(id).value='';
- $('single-key').placeholder='';$('accounts').replaceChildren();delete $('accounts').dataset.signature;$('assets').replaceChildren();delete $('assets').dataset.signature;$('logs').textContent=$('error-logs').textContent='';$('console').hidden=$('top-controls').hidden=true;$('login').hidden=false;setConnection('等待解锁');
+ $('single-key').placeholder='';$('accounts').replaceChildren();delete $('accounts').dataset.signature;$('assets').replaceChildren();delete $('assets').dataset.signature;renderLogs();$('console').hidden=$('top-controls').hidden=true;$('login').hidden=false;setConnection('等待解锁');
 }
 function setConnection(text,online=false){$('connection').textContent=text;$('connection').classList.toggle('online',online);}
 async function connected(){
@@ -139,24 +139,42 @@ function render(current){
  return true;
 }
 const problemPattern=/\[(WARNING|ERROR|CRITICAL)\]|失败|异常|错误|报错|Traceback|Exception|Client Error|API error|APIError/i;
-function updateLogPane(id,entries){
- const pane=$(id),follow=pane.scrollTop+pane.clientHeight>=pane.scrollHeight-25,text=entries.map(x=>x.text).join('\n');
- if(pane.textContent!==text){
-  const fragment=document.createDocumentFragment();
-  entries.forEach((entry,index)=>{
-   if(index)fragment.append(document.createTextNode('\n'));
-   const chars=Array.from(entry.text);let cursor=0;
-   for(const [start,end] of entry.amount_spans||[]){
-    if(!Number.isInteger(start)||!Number.isInteger(end)||start<cursor||end<=start||end>chars.length)continue;
-    fragment.append(document.createTextNode(chars.slice(cursor,start).join('')),node('span',chars.slice(start,end).join(''),'log-amount'));cursor=end;
-   }
-   fragment.append(document.createTextNode(chars.slice(cursor).join('')));
-  });
-  pane.replaceChildren(fragment);
+const displayedLogs=new WeakMap();
+function logLine(entry){
+ const line=node('span');
+ if(!entry.amount_spans?.length){line.textContent=entry.text;return line;}
+ const chars=Array.from(entry.text);let cursor=0;
+ for(const [start,end] of entry.amount_spans){
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<cursor||end<=start||end>chars.length)continue;
+  line.append(document.createTextNode(chars.slice(cursor,start).join('')),node('span',chars.slice(start,end).join(''),'log-amount'));cursor=end;
  }
+ line.append(document.createTextNode(chars.slice(cursor).join('')));
+ return line;
+}
+function updateLogPane(id,entries){
+ const pane=$(id),previous=displayedLogs.get(pane)||[];
+ // Reuse only an identical suffix. A filter change or a new server boot can reuse sequence numbers.
+ const drop=entries.length?previous.indexOf(entries[0]):-1;
+ let keep=drop<0?0:previous.length-drop;
+ if(keep>entries.length)keep=0;
+ for(let i=0;i<keep;i++)if(previous[i+drop]!==entries[i]){keep=0;break;}
+ if(keep===previous.length&&keep===entries.length)return;
+ const follow=pane.scrollTop+pane.clientHeight>=pane.scrollHeight-25;
+ if(!keep)pane.replaceChildren();
+ else for(let i=0;i<drop;i++){
+  pane.firstChild.remove(); // line
+  pane.firstChild.remove(); // separator
+ }
+ const fragment=document.createDocumentFragment();
+ for(let i=keep;i<entries.length;i++){
+  if(i)fragment.append(document.createTextNode('\n'));
+  fragment.append(logLine(entries[i]));
+ }
+ pane.append(fragment);
+ displayedLogs.set(pane,entries);
  if(follow)pane.scrollTop=pane.scrollHeight;
 }
-function renderLogs(){const query=$('log-search').value.toLowerCase(),shown=logs.filter(x=>x.text.toLowerCase().includes(query)),errors=shown.filter(x=>problemPattern.test(x.text));updateLogPane('logs',shown);updateLogPane('error-logs',errors);$('error-count').textContent=errors.length?'报错 / 警告 '+errors.length+' 条':'暂无报错';}
+function renderLogs(){const query=$('log-search').value.toLowerCase(),shown=query?logs.filter(x=>x.text.toLowerCase().includes(query)):logs.slice(),errors=shown.filter(x=>problemPattern.test(x.text));updateLogPane('logs',shown);updateLogPane('error-logs',errors);$('error-count').textContent=errors.length?'报错 / 警告 '+errors.length+' 条':'暂无报错';}
 function preservedRows(){return state.accounts.map(({id,address,network,selected,bnb_topup})=>({id,address,network,selected,bnb_topup}));}
 async function selection(rows){await api('selection',{accounts:rows.map(a=>({id:a.id,selected:a.selected,bnb_topup:a.bnb_topup}))});await refresh();}
 function rowClass(a){if(a.active)return'running';if(/失败|错误|异常/.test(a.status))return'failed';if(/警告|暂停|停止/.test(a.status))return'warn';if(/✔|成功|完成|总资产|已赎回/.test(a.status))return'success';return'';}

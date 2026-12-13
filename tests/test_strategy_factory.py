@@ -134,7 +134,7 @@ class _ExecutionProbe(ExchangeAppBatchMixin):
         return "test"
 
     @staticmethod
-    def _dispatch_ui(callback):
+    def _dispatch_ui(callback, *, on_discard=None):
         callback()
 
     def _start_managed_thread(self, target, *, name):
@@ -194,6 +194,24 @@ class StrategyFactoryTests(unittest.TestCase):
             else:
                 probe.start_bot()
         return probe, [call.kwargs for call in strategy.call_args_list], observer
+
+    def test_single_account_wait_can_be_stopped_before_initial_validation(self):
+        probe = _ExecutionProbe(trade_settings())
+        probe._start_managed_thread = Mock()
+        probe._restore_batch_ui_to_idle = Mock()
+        probe.start_bot()
+        probe._ensure_trade_symbol_supported.assert_not_called()
+        gate = probe._create_binance_client.call_args.kwargs["request_gate"]
+        gate.pause(120)
+        probe.stop_bot()
+        def check(*args):
+            if not gate.wait():
+                raise RuntimeError("stopped")
+        probe._ensure_trade_symbol_supported.side_effect = check
+        probe._start_managed_thread.call_args.args[0]()
+        probe._run_strategy_with_spot_statistics.assert_not_called()
+        probe._close_binance_client_instance.assert_called_once_with(probe.client)
+        probe._restore_batch_ui_to_idle.assert_called_once()
 
     def test_normal_entry_points_preserve_all_shared_parameters(self):
         cases = [(TRADE_ACCOUNT_TYPE_SPOT, mode) for mode in TRADE_MODE_OPTIONS]

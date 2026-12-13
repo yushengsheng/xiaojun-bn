@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from exchange_binance_client import BinanceAPIError, BinanceClient
+from exchange_binance_client import BinanceAPIError, BinanceClient, SharedRateLimitGate
 from exchange_constants import TRADE_ACCOUNT_TYPE_FUTURES
 from exchange_strategy import Strategy
 from operation_journal import OperationJournal
@@ -201,6 +201,36 @@ class FuturesCompletionTests(unittest.TestCase):
                                                  auto_collect_to_spot=True), 0)
         self.assertEqual(first.balances["MAIN"]["BNB"], 0)
         self.assertNotIn("test-target", self.journal.file_path.read_text())
+        self.assertEqual(self.journal.active_entries(), [])
+
+    def test_withdraw_limit_keeps_one_signed_request_identity_until_accepted(self):
+        exchange = _Exchange()
+        client = self.client(exchange)
+        client._request_gate = SharedRateLimitGate(10)
+        attempts = []
+        with patch("exchange_binance_client.time") as clock:
+            clock.monotonic.return_value = 0
+            clock.time.return_value = 1800000000
+            def wait(seconds):
+                clock.monotonic.return_value += seconds
+                clock.time.return_value += seconds
+            clock.sleep.side_effect = wait
+
+            def respond(method, path, params):
+                if path.endswith("/withdraw/apply"):
+                    attempts.append((clock.monotonic(), params.copy()))
+                    if len(attempts) == 1:
+                        raise BinanceAPIError(-1003, "banned until 1800000120000", status_code=418, retry_after=30)
+                return exchange.request(method, path, params)
+
+            signed_transport(client, respond)
+            self.assertEqual(client.withdraw_all_coin("BNB", "test-target", "BSC"), 2)
+        self.assertEqual([t for t, _ in attempts], [0, 120])
+        first, second = [p for _, p in attempts]
+        self.assertTrue(first["withdrawOrderId"])
+        self.assertEqual(second.pop("timestamp") - first.pop("timestamp"), 120000)
+        self.assertEqual(first, second)
+        self.assertEqual(len(exchange.events), 1)
         self.assertEqual(self.journal.active_entries(), [])
 
     def test_pretrade_transfer_rejection_still_blocks_opening(self):

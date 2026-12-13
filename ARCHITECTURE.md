@@ -33,6 +33,7 @@ flowchart TD
 | Linux 请求、身份与执行入口 | `linux_exchange/web.py`、`ipc.py`、`worker.py`、`runtime.py` | web 不持有交易凭据；worker 管认证和命令身份，runtime 调共享业务；Unix 服务端仅在 `serve()` 构造 |
 | 交易设置的含义与验证 | `exchange_constants.py`、`exchange_settings.py` | 默认值/选项和解析各有一处定义；桌面变量与 Linux schema 使用同一来源 |
 | 设置到策略参数的映射 | `exchange_strategy_factory.py` | `TradeSettingsSnapshot` 固定任务参数；单账号、批量入口保留各自账号、回调和运行上下文 |
+| 交易所限流 | `exchange_binance_client.SharedRateLimitGate` | 任务入口读取等待设置，同一控制器只共享单调时钟截止点，任务和账号保留各自停止事件。公开查询、校时和签名请求都要遵守等待。Linux 运行版本由 `app_version` 提供，网页启动时读取 |
 | 任务调度、停止与清理 | `exchange_controller.py`、`exchange_app_batch.py` | 并发、停止事件、清理完成与后台线程判定沿用既有实现；不要在平台入口另写一套 |
 | 通知、拒绝和确认 | `exchange_interaction.py`、`worker.ServiceInteraction` | 共享方法通过当前实例路由；桌面默认当前模块的 `messagebox`，Linux 显式注入，不修改全局 Tk 函数 |
 | 现货/合约/分仓/理财 | `exchange_strategy.py`、`exchange_binance_client.py` | 批次组织与单账号策略分开；API 的未知结果进入既有恢复核对 |
