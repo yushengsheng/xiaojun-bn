@@ -400,6 +400,7 @@ def web():
         return s.dispatch(dict(method=method,payload=payload,token=token,csrf=csrf))
     origin="https://testserver:26483"
     import app_version
+    from linux_install_acceptance import expected_index
     with (patch.object(app_version, "APP_DIR", WORK), patch.object(app_version, "BUNDLE_DIR", WORK),
           patch.dict(os.environ, {app_version.VERSION_ENV_VAR: ""}), patch.object(app_version, "_version_from_git", return_value="")):
         for tag, expected in (("", "开发版"), ("v1.1.95", "1.1.95"), ("1.1.96", "1.1.96"),
@@ -410,6 +411,9 @@ def web():
                 assert page.status_code == 200 and "no-store" in page.headers["cache-control"]
                 assert f'<span id="server-version">{expected}</span>' in page.text
                 assert "v1.1.97<script>" not in page.text
+                if expected != "开发版":
+                    template = (ROOT / "linux_exchange/static/index.html").read_bytes()
+                    assert page.content == expected_index(template, "v" + expected)
     client=TestClient(create_app(origin=origin,rpc=rpc),base_url=origin)
     assert client.get("/api/state").status_code==401
     assert client.post("/api/login",json={"password":"test-password-strong"}).status_code==403

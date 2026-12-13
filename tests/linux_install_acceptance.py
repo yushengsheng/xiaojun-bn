@@ -49,6 +49,25 @@ else:
     return result.stdout.strip()
 
 
+def expected_index(template, tag):
+    assert re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag), 'Invalid release version'
+    marker = b'<!--release-version-->'
+    assert template.count(marker) == 1, 'Expected one release version placeholder'
+    return template.replace(marker, tag[1:].encode('ascii'))
+
+
+def check_served_assets(request, bundle):
+    static = bundle / 'linux_exchange' / 'static'
+    tag = (bundle / 'version.txt').read_text(encoding='utf-8').strip()
+    for path, name in (('/', 'index.html'), ('/app.js', 'app.js'), ('/style.css', 'style.css')):
+        expected = (static / name).read_bytes()
+        if name == 'index.html':
+            expected = expected_index(expected, tag)
+        response, content = request(path)
+        assert response.status == 200 and content == expected, f'Published {path} differs from tested source for {tag}'
+        assert response.headers.get('Cache-Control') == 'no-store', f'{path} must not serve a stale UI'
+
+
 def check_log_retention(root):
     # Exercise the installed policy on disposable paths. Repeated hourly checks
     # must not truncate a large log written today or disturb trading services.
@@ -137,13 +156,7 @@ def main():
             raise AssertionError('Missing CSRF accepted')
         except urllib.error.HTTPError as exc: assert exc.code == 403
         request('/api/settings', {'settings':{'max_threads':2}}, headers)
-        # Verify served assets match the release bundle whose DOM/interaction contract
-        # is checked by test_linux_frontend.py, not merely HTTP 200 responses.
-        source = root / 'source' / 'linux_exchange' / 'static'
-        for path, name in (('/', 'index.html'), ('/app.js', 'app.js'), ('/style.css', 'style.css')):
-            response, content = request(path)
-            assert response.status == 200 and content == (source / name).read_bytes(), f'Published {path} differs from tested source'
-            assert response.headers.get('Cache-Control') == 'no-store', f'{path} must not serve a stale UI'
+        check_served_assets(request, root / 'source')
         pid = run('systemctl', 'show', 'xiaojun-exchange-worker.service', '--property=MainPID', '--value')
         request('/api/logout', {}, headers)
         run('systemctl', 'restart', 'xiaojun-exchange-web.service')
@@ -199,6 +212,7 @@ def main():
         assert (Path('/opt/xiaojun-exchange/current')/'version.txt').read_text() == upgraded_version
         upgraded_pid = run('systemctl','show','xiaojun-exchange-worker.service','--property=MainPID','--value')
         assert pid != upgraded_pid
+        check_served_assets(request, updated)
         assert all(p.read_bytes() == content for p, content in protected.items()), 'Upgrade changed encrypted data'
         assert Path('/etc/xiaojun-exchange/tls/privkey.pem').read_bytes() == tls_key
         _, body = request('/api/health'); assert json.loads(body) == dict(configured=True, unlocked=False, busy=False)
