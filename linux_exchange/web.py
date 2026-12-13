@@ -99,19 +99,23 @@ def create_app(*, origin=None, rpc=call):
         return await invoke(request, "session", csrf=False)
 
     @app.get("/api/state")
-    async def state(request: Request, since: int = 0):
-        return await invoke(request, "state", {"since": since}, csrf=False)
+    async def state(request: Request, since: int = 0, compact: bool = False):
+        return await invoke(request, "state", {"since": since, "compact": compact}, csrf=False)
 
     @app.get("/api/events")
-    async def events(request: Request, since: int = 0):
-        first = await invoke(request, "state", {"since": since}, csrf=False)
+    async def events(request: Request, since: int = 0, compact: bool = False):
+        # Each new connection starts with complete tables, even on SSE reconnect.
+        cursor = {"since": since, "compact": compact}
+        first = await invoke(request, "state", cursor, csrf=False)
         async def stream():
-            nonlocal first, since
+            nonlocal first
             while not await request.is_disconnected():
                 try:
-                    current = first or await invoke(request, "state", {"since": since}, csrf=False)
+                    current = first or await invoke(request, "state", cursor, csrf=False)
                     first = None
-                    since = current["seq"]
+                    cursor["since"] = current["seq"]
+                    if compact:
+                        cursor["tables_version"] = current.get("tables_version")
                     yield "event: state\ndata: " + json.dumps(current, ensure_ascii=False, default=str) + "\n\n"
                 except RemoteError as exc:
                     yield "event: problem\ndata: " + json.dumps({"error": str(exc), "code": exc.code}) + "\n\n"

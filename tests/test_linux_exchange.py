@@ -26,6 +26,12 @@ class LinuxServerTests(unittest.TestCase):
     def test_desktop_import_search_copy_and_per_run_options(self):
         self.run_case("desktop")
 
+    def test_large_account_import_append_edit_and_reload(self):
+        self.run_case("large_account_import")
+
+    def test_compact_panel_updates_and_stream_reconnect(self):
+        self.run_case("panel_updates")
+
     def test_credentials_authentication_and_sessions(self):
         self.run_case("auth")
 

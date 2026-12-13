@@ -155,7 +155,11 @@ window.fetch = async (url, options) => {
    path.endsWith('/session')?{csrf:'test',schema:fakeSchema}:fakeState;
  return {ok:true,json:async()=>value};
 };
-window.EventSource = class { addEventListener() {} close() {} };
+window.EventSource = class {
+ constructor(url){this.url=url;}
+ addEventListener(name,handler){this[name]=handler;}
+ close(){}
+};
 function finish(result){let marker=parent.document.createElement('meta');marker.id='smoke-result';marker.dataset.result=result;parent.document.head.append(marker);signalSmokeComplete('/__smoke_done__');}
 window.addEventListener('load',()=>setTimeout(async()=>{
  try {
@@ -226,10 +230,28 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   for(let i=0;i<20;i++)assetState(JSON.parse(JSON.stringify(largeAssets)));
   const assetMutations=observer.takeRecords().length;observer.disconnect();
   if(assetMutations)throw Error('unchanged 1000-row assets produced '+assetMutations+' DOM mutations across 20 snapshots');
+  const activeStream=events,table=document.getElementById('accounts');
+  if(!activeStream.url.includes('compact=1'))throw Error('missing compact stream');
+  const push=data=>activeStream.state({data:JSON.stringify({...data,server_time:++assetTime})});
+  const {accounts:rows,assets:unused,...tick}=fakeState;
+  await push({...fakeState,assets:largeAssets,tables_version:'a'});
+  const firstRow=table.firstElementChild;
+  await push({...tick,tables_version:'a',seq:1,logs:[{seq:1,text:'fixture-log'}]});
+  if(firstRow!==table.firstElementChild||assets.children.length!==1000||
+     document.getElementById('logs').textContent!=='fixture-log')throw Error('heartbeat lost data');
+  await push({...tick,tables_version:'a',busy:true});
+  if(!table.querySelectorAll('input')[1].disabled)throw Error('busy state did not update');
+  fakeState.server_time=++assetTime;
+  await push({...tick,tables_version:'missing'});
+  if(state.accounts.length!==1||state.busy||state.assets!==fakeState.assets)throw Error('missing baseline not recovered');
+  if('api_key' in preservedRows()[0]||'status' in preservedRows()[0])throw Error('editor sent view-only fields');
   signedOut();
+  await push({...fakeState,assets:largeAssets});
+  if(table.children.length||table.dataset.signature||state)throw Error('closed stream restored account data');
   if(assets.children.length)throw Error('signed-out asset results retained');
   fakeState.assets=assetValues;fakeState.server_time=++assetTime;await connected();
   if(document.getElementById('console').hidden||assets.children.length!==2)throw Error('asset results not restored after reconnect');
+  if(table.children.length!==1)throw Error('same accounts not restored after reconnect');
   assetState({});
   if(assets.children.length!==1||assets.firstElementChild.textContent!=='暂无查询结果')throw Error('cleared asset results retained');
   if(errors.length)throw Error(errors.join(' / '));

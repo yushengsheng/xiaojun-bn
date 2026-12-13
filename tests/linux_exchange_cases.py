@@ -534,6 +534,128 @@ def socket():
         assert process.returncode==0, output
 
 
+def panel_updates():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from linux_exchange.web import create_app
+
+    s, call, login = fixture()
+    r = s.runtime
+    first = call("state", {"compact": True})
+    cursor = dict(compact=True, tables_version=first["tables_version"])
+    assert first["accounts"] == call("state")["accounts"] and first["assets"] == {}
+    assert "tables_version" not in call("state", {"tables_version": cursor["tables_version"]})
+    with patch.object(r, "account_records", side_effect=AssertionError("unexpected table read")):
+        s.add_log("fixture update")
+        heartbeat = call("state", cursor)
+        assert "accounts" not in heartbeat and "assets" not in heartbeat and heartbeat["logs"]
+
+    def changed():
+        update = call("state", cursor)
+        full = call("state")
+        assert update["tables_version"] != cursor["tables_version"]
+        assert update["accounts"] == full["accounts"] and update["assets"] == full["assets"]
+        cursor.update(tables_version=update["tables_version"])
+        assert "accounts" not in call("state", cursor)
+        return update
+
+    account = r.accounts[0]
+    for field, value in (("status_var", "running"), ("network_var", "ETH"),
+                         ("selected_var", False), ("bnb_topup_var", False)):
+        account[field].set(value)
+        changed()
+    r._set_account_batch_active(account, True)
+    assert changed()["accounts"][0]["active"]
+    r._set_account_batch_active(account, False)
+    changed()
+    for amount in (1, 2):
+        r.record_total_asset(1, account["api_key"], "", "ETH", amount)
+        assert changed()["assets"]["1"]["total_usdt"] == amount
+    r.total_asset_results = {}
+    assert not changed()["assets"]
+
+    # A write during projection must invalidate the following poll.
+    project = r.account_records
+    def mutate_after_read():
+        values = project()
+        r._set_account_status(account, "finished")
+        return values
+    with patch.object(r, "account_records", side_effect=mutate_after_read):
+        before = call("state", {"compact": True})
+    cursor.update(tables_version=before["tables_version"])
+    assert changed()["accounts"][0]["status"] == "finished"
+
+    def rpc(method, payload, **auth):
+        return s.dispatch(dict(method=method, payload=payload, **auth))
+    app = create_app(origin="https://fixture.invalid", rpc=rpc)
+    events = next(route.endpoint for route in app.routes if route.path == "/api/events")
+    async def streams():
+        request = SimpleNamespace(cookies={"exchange_session": login["token"]}, headers={},
+                                  is_disconnected=AsyncMock(return_value=False))
+        for compact in (True, False, True):
+            response = await events(request, compact=compact)
+            iterator = response.body_iterator
+            try:
+                assert '"accounts":' in await anext(iterator)
+                assert ('"accounts":' in await anext(iterator)) == (not compact)
+            finally:
+                await iterator.aclose()
+    asyncio.run(streams())
+    call("accounts", {"accounts": []})
+    assert changed()["accounts"] == []
+    r.close_idle()
+
+
+def large_account_import():
+    s, call, _ = fixture()
+    r = s.runtime
+    original = r.account_records()
+
+    def line(i):
+        return f"bulk-fixture-{i}|fixture-value-{i}|address-{i}|BSC"
+
+    def add(start, stop):
+        return call("import_accounts", {"text": "\n".join(line(i) for i in range(start, stop))})
+
+    assert add(2, 2000) == dict(count=2000, added=1998, skipped=0)
+    assert add(1999, 2001) == dict(count=2001, added=1, skipped=1)
+    assert add(2001, 4002) == dict(count=4002, added=2001, skipped=0)
+    rows = call("state")["accounts"]
+    assert rows[:2] == original and len(rows) == 4002
+    assert all(row["address"] == f"address-{i}" for i, row in enumerate(rows[2:], 2))
+    assert "fixture-value-" not in json.dumps(rows)
+
+    # Match the web editor: blank credentials preserve the original pair by ID.
+    for row in rows:
+        row.update(api_key="", api_secret="")
+    rows[2000].update(selected=False, bnb_topup=False, address="edited")
+    assert call("accounts", {"accounts": rows}) == dict(count=4002)
+    saved = r.account_records()
+    assert_error(lambda: call("accounts", {"accounts": rows + [rows[-1]]}))
+    assert_error(lambda: call("accounts", {"accounts": {}}))
+    with patch.object(r, "_batch_task_active", True):
+        assert_error(lambda: add(4002, 4003))
+    with patch.object(r, "save_settings", side_effect=OSError("fixture write failure")):
+        try:
+            add(4002, 4003)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("expected import rollback")
+    assert r.account_records() == saved
+    r.close_idle()
+
+    restarted = Service(s.directory, WORK/"no-setup")
+    restarted.dispatch(dict(method="login", payload={"password": "test-password-strong"}))
+    loaded = restarted.runtime
+    assert loaded.account_records() == saved
+    edited = loaded.accounts[2000]
+    assert edited["api_key"] == "bulk-fixture-2000" and edited["api_secret"] == "fixture-value-2000"
+    assert edited["address"] == "edited" and not edited["selected_var"].get() and not edited["bnb_topup_var"].get()
+    loaded.close_idle()
+
+
 def desktop():
     s, call, login = fixture()
     r = s.runtime

@@ -237,11 +237,11 @@ class OnchainImportMixin(object):
             checked_draft_rows.clear()
             self.log("已取消全选")
         else:
-            self.checked_row_keys = set(keys)
+            self.checked_row_keys = keys
             checked_draft_rows.clear()
             checked_draft_rows.update(draft_rows)
             self.log(f"已全选 {len(keys) + len(draft_rows)} 条")
-        self._refresh_tree()
+        self._refresh_checks()
     def delete_selected(self):
         mode = self._mode()
         if mode == self.MODE_M2M:

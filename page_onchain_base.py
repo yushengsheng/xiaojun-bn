@@ -1127,9 +1127,6 @@ class OnchainTransferPageBase:
     def _display_credential(self, credential: str) -> str:
         s = credential.strip()
         return self._mask_credential(s) if s else "-"
-    def _display_one_to_many_source_credential(self, credential: str) -> str:
-        s = credential.strip()
-        return self._mask_credential(s) if s else "-"
     @staticmethod
     def _status_text(status: str) -> str:
         if status == "waiting":
@@ -1174,14 +1171,14 @@ class OnchainTransferPageBase:
         if coin_text:
             return f"✅{amount}{coin_text}"
         return f"✅{amount}"
-    def _status_text_for_row(self, row_key: str, status: str) -> str:
+    def _status_text_for_row(self, row_key: str, status: str, *, context: str | None = None) -> str:
         custom = str(getattr(self, "row_status_text_map", {}).get(row_key, "") or "").strip()
-        if custom and self._context_matches(row_key, getattr(self, "row_status_context", {})):
+        if custom and self._context_matches(row_key, getattr(self, "row_status_context", {}), context):
             return custom
         return self._status_text(status)
-    def _recovery_status_text_for_row(self, row_key: str, status: str) -> str:
+    def _recovery_status_text_for_row(self, row_key: str, status: str, *, context: str | None = None) -> str:
         custom = str(getattr(self, "row_recovery_text_map", {}).get(row_key, "") or "").strip()
-        if custom and self._context_matches(row_key, getattr(self, "row_recovery_context", {})):
+        if custom and self._context_matches(row_key, getattr(self, "row_recovery_context", {}), context):
             return custom
         return self._status_text(status)
     @staticmethod
@@ -1410,15 +1407,15 @@ class OnchainTransferPageBase:
         if not hasattr(self, "query_row_status"):
             self.query_row_status = {}
         return self.query_row_status
-    def _display_status(self, row_key: str) -> str:
+    def _display_status(self, row_key: str, *, context: str | None = None) -> str:
         query_status = self._ensure_query_status_store()
-        if row_key in query_status and self._context_matches(row_key, getattr(self, "query_row_status_context", {})):
+        if row_key in query_status and self._context_matches(row_key, getattr(self, "query_row_status_context", {}), context):
             return query_status.get(row_key, "")
-        if self._context_matches(row_key, getattr(self, "row_status_context", {})):
+        if self._context_matches(row_key, getattr(self, "row_status_context", {}), context):
             return getattr(self, "row_status", {}).get(row_key, "")
         return ""
-    def _display_recovery_status(self, row_key: str) -> str:
-        if self._context_matches(row_key, getattr(self, "row_recovery_context", {})):
+    def _display_recovery_status(self, row_key: str, *, context: str | None = None) -> str:
+        if self._context_matches(row_key, getattr(self, "row_recovery_context", {}), context):
             return getattr(self, "row_recovery_status", {}).get(row_key, "")
         return ""
     def _available_import_targets(self) -> dict[str, str]:
@@ -1514,11 +1511,13 @@ class OnchainTransferPageBase:
         if key.startswith("m1:"):
             return self._normalize_context_target(target)
         return ""
-    def _context_matches(self, row_key: str, context_map: dict[str, str]) -> bool:
+    def _context_matches(self, row_key: str, context_map: dict[str, str], context: str | None = None) -> bool:
         key = str(row_key or "").strip()
         if key not in context_map:
             return True
-        return context_map.get(key, "") == self._current_row_context(key)
+        if context is None:
+            context = self._current_row_context(key)
+        return context_map.get(key, "") == context
     def _mark_row_status_context(self, row_key: str, context_sig: str) -> None:
         key = str(row_key or "").strip()
         if not hasattr(self, "row_status_context"):
@@ -1668,67 +1667,65 @@ class OnchainTransferPageBase:
                     label.lift()
         except Exception:
             pass
-    def _update_row_view(self, row_key: str):
-        if not hasattr(self, "tree"):
-            return
-        row_id = self.row_id_by_key.get(row_key)
-        if not row_id or row_id not in self.row_index_map:
-            return
-
-        idx = self.row_index_map[row_id]
-        checked = "✓" if row_key in self.checked_row_keys else ""
-        status = self._display_status(row_key)
-        recovery_status = self._display_recovery_status(row_key)
-        mode = self._mode()
-
+    def _rows_and_key(self, mode):
         if mode == self.MODE_M2M:
-            if not (0 <= idx < len(self.store.multi_to_multi_pairs)):
-                return
-            item = self.store.multi_to_multi_pairs[idx]
-            values = (
-                checked,
-                idx + 1,
-                self._display_credential(item.source),
-                item.target,
-                self._status_text_for_row(row_key, status),
-                self._recovery_status_text_for_row(row_key, recovery_status),
-                self._balance_text_for_source(item.source),
-            )
-        elif mode == self.MODE_1M:
-            if not (0 <= idx < len(self.store.one_to_many_addresses)):
-                return
-            source = self.source_credential_var.get().strip()
-            target = self.store.one_to_many_addresses[idx]
-            values = (
-                checked,
-                idx + 1,
-                self._display_one_to_many_source_credential(source),
-                target,
-                self._status_text_for_row(row_key, status),
-                self._recovery_status_text_for_row(row_key, recovery_status),
-                self._balance_text_for_target(target),
-            )
-        else:
-            if not (0 <= idx < len(self.store.many_to_one_sources)):
-                return
-            source = self.store.many_to_one_sources[idx]
-            target = self.target_address_var.get().strip()
-            values = (
-                checked,
-                idx + 1,
-                self._display_credential(source),
-                target if target else "-",
-                self._status_text_for_row(row_key, status),
-                self._recovery_status_text_for_row(row_key, recovery_status),
-                self._balance_text_for_source(source),
-            )
+            return self.store.multi_to_multi_pairs, self._m2m_key
+        if mode == self.MODE_1M:
+            return self.store.one_to_many_addresses, self._one_to_many_key
+        return self.store.many_to_one_sources, self._many_to_one_key
 
-        self.tree.item(row_id, values=values)
-        tag = self._status_tag(status)
-        self.tree.item(row_id, tags=((tag,) if tag else ()))
+    def _row_renderer(self, mode):
+        # Only share display inputs within this synchronous render, never across edits.
+        context = ""
+        if mode == self.MODE_1M:
+            context = self.source_credential_var.get().strip()
+            common_source = self._display_credential(context)
+        elif mode == self.MODE_M1:
+            common_target = self.target_address_var.get().strip()
+            if self.row_status_context or self.row_recovery_context or self.query_row_status_context:
+                context = self._normalize_context_target(common_target)
+
+        def render(idx, item, key):
+            if mode == self.MODE_1M:
+                source, target = common_source, item
+                balance = self._balance_text_for_target(target)
+            else:
+                if mode == self.MODE_M2M:
+                    raw_source, target = item.source, item.target
+                else:
+                    raw_source, target = item, common_target or "-"
+                source = self._display_credential(raw_source)
+                balance = self._balance_text_for_source(raw_source)
+            status = self._display_status(key, context=context)
+            recovery = self._display_recovery_status(key, context=context)
+            tag = self._status_tag(status)
+            values = (
+                "✓" if key in self.checked_row_keys else "", idx + 1, source, target,
+                self._status_text_for_row(key, status, context=context),
+                self._recovery_status_text_for_row(key, recovery, context=context),
+                balance,
+            )
+            return values, (tag,) if tag else ()
+
+        return render
+
+    def _update_row_view(self, row_key: str):
+        self._update_rows_view([row_key])
+
     def _update_rows_view(self, row_keys: list[str]):
-        for row_key in row_keys:
-            self._update_row_view(row_key)
+        if not row_keys or not hasattr(self, "tree"):
+            return
+        mode = self._mode()
+        rows, _ = self._rows_and_key(mode)
+        render = self._row_renderer(mode)
+        for key in row_keys:
+            row_id = self.row_id_by_key.get(key)
+            idx = self.row_index_map.get(row_id)
+            if idx is None or not 0 <= idx < len(rows):
+                continue
+            values, tags = render(idx, rows[idx], key)
+            self.tree.item(row_id, values=values, tags=tags)
+
     def _schedule_query_rows_update(self, row_keys: list[str]):
         keys = self._unique_row_keys(row_keys)
         if not keys:
@@ -2024,11 +2021,8 @@ class OnchainTransferPageBase:
         if context_sig == self._normalize_context_target(self.target_address_var.get().strip()):
             self.target_balance_var.set("-")
     def _active_row_keys(self) -> list[str]:
-        if self._is_mode_m2m():
-            return [self._m2m_key(x) for x in self.store.multi_to_multi_pairs]
-        if self._is_mode_1m():
-            return [self._one_to_many_key(x) for x in self.store.one_to_many_addresses]
-        return [self._many_to_one_key(x) for x in self.store.many_to_one_sources]
+        rows, key = self._rows_and_key(self._mode())
+        return [key(item) for item in rows]
     def _row_number_by_key_snapshot(self) -> dict[str, int]:
         return {row_key: index for index, row_key in enumerate(self._active_row_keys(), start=1)}
     @staticmethod
@@ -2073,7 +2067,10 @@ class OnchainTransferPageBase:
         self.row_id_by_key = {}
         self.draft_row_index_map = {}
 
-        active = set(self._active_row_keys())
+        mode = self._mode()
+        rows, key_for = self._rows_and_key(mode)
+        keys = [key_for(item) for item in rows]
+        active = set(keys)
         self.checked_row_keys.intersection_update(active)
         self._ensure_checked_m2m_draft_rows().intersection_update(set(range(len(self.m2m_import_drafts))))
         self.row_status = {k: v for k, v in self.row_status.items() if k in active}
@@ -2085,33 +2082,16 @@ class OnchainTransferPageBase:
         self.query_row_status = {k: v for k, v in self._ensure_query_status_store().items() if k in active}
         self.query_row_status_context = {k: v for k, v in self.query_row_status_context.items() if k in active}
 
-        mode = self._mode()
+        render = self._row_renderer(mode)
+        for idx, key in enumerate(keys):
+            row_id = f"onchain_row_{idx + 1}"
+            self.row_index_map[row_id] = idx
+            self.row_key_by_row_id[row_id] = key
+            self.row_id_by_key[key] = row_id
+            values, tags = render(idx, rows[idx], key)
+            self.tree.insert("", END, iid=row_id, values=values, tags=tags)
         if mode == self.MODE_M2M:
-            for i, item in enumerate(self.store.multi_to_multi_pairs, start=1):
-                key = self._m2m_key(item)
-                row_id = f"onchain_row_{i}"
-                self.row_index_map[row_id] = i - 1
-                self.row_key_by_row_id[row_id] = key
-                self.row_id_by_key[key] = row_id
-                checked = "✓" if key in self.checked_row_keys else ""
-                st = self._display_status(key)
-                tag = self._status_tag(st)
-                self.tree.insert(
-                    "",
-                    END,
-                    iid=row_id,
-                    values=(
-                        checked,
-                        i,
-                        self._display_credential(item.source),
-                        item.target,
-                        self._status_text_for_row(key, st),
-                        self._recovery_status_text_for_row(key, self._display_recovery_status(key)),
-                        self._balance_text_for_source(item.source),
-                    ),
-                    tags=((tag,) if tag else ()),
-                )
-            start_index = len(self.store.multi_to_multi_pairs) + 1
+            start_index = len(rows) + 1
             for i, row in enumerate(self.m2m_import_drafts, start=start_index):
                 row_id = f"onchain_draft_{i}"
                 self.draft_row_index_map[row_id] = i - start_index
@@ -2131,67 +2111,19 @@ class OnchainTransferPageBase:
                     ),
                     tags=("st_incomplete",),
                 )
-            self._apply_import_target_view()
-            self._update_empty_hint()
-            return
-
-        if mode == self.MODE_1M:
-            source = self.source_credential_var.get().strip()
-            for i, target in enumerate(self.store.one_to_many_addresses, start=1):
-                key = self._one_to_many_key(target)
-                row_id = f"onchain_row_{i}"
-                self.row_index_map[row_id] = i - 1
-                self.row_key_by_row_id[row_id] = key
-                self.row_id_by_key[key] = row_id
-                checked = "✓" if key in self.checked_row_keys else ""
-                st = self._display_status(key)
-                tag = self._status_tag(st)
-                self.tree.insert(
-                    "",
-                    END,
-                    iid=row_id,
-                    values=(
-                        checked,
-                        i,
-                        self._display_one_to_many_source_credential(source),
-                        target,
-                        self._status_text_for_row(key, st),
-                        self._recovery_status_text_for_row(key, self._display_recovery_status(key)),
-                        self._balance_text_for_target(target),
-                    ),
-                    tags=((tag,) if tag else ()),
-                )
-            self._apply_import_target_view()
-            self._update_empty_hint()
-            return
-
-        target = self.target_address_var.get().strip()
-        for i, source in enumerate(self.store.many_to_one_sources, start=1):
-            key = self._many_to_one_key(source)
-            row_id = f"onchain_row_{i}"
-            self.row_index_map[row_id] = i - 1
-            self.row_key_by_row_id[row_id] = key
-            self.row_id_by_key[key] = row_id
-            checked = "✓" if key in self.checked_row_keys else ""
-            st = self._display_status(key)
-            tag = self._status_tag(st)
-            self.tree.insert(
-                "",
-                END,
-                iid=row_id,
-                values=(
-                    checked,
-                    i,
-                    self._display_credential(source),
-                    target if target else "-",
-                    self._status_text_for_row(key, st),
-                    self._recovery_status_text_for_row(key, self._display_recovery_status(key)),
-                    self._balance_text_for_source(source),
-                ),
-                tags=((tag,) if tag else ()),
-            )
         self._apply_import_target_view()
         self._update_empty_hint()
+
+    def _refresh_checks(self):
+        # A full rebuild also cleared the highlighted row used by single-row commands.
+        self.tree.selection_set(())
+        self.tree.focus("")
+        for row_id, key in self.row_key_by_row_id.items():
+            self.tree.set(row_id, "checked", "✓" if key in self.checked_row_keys else "")
+        drafts = self._ensure_checked_m2m_draft_rows()
+        for row_id, idx in self.draft_row_index_map.items():
+            self.tree.set(row_id, "checked", "✓" if idx in drafts else "")
+
     def _selected_indices(self) -> list[int]:
         idxs: list[int] = []
         for row_id in self.tree.selection():

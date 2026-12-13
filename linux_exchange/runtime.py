@@ -99,9 +99,10 @@ def account_id(key):
 
 
 class Value:
-    def __init__(self, value=""):
+    def __init__(self, value="", *, on_change=None):
         self.value = value
         self.lock = threading.RLock()
+        self.on_change = on_change
 
     def get(self):
         with self.lock:
@@ -109,7 +110,13 @@ class Value:
 
     def set(self, value):
         with self.lock:
+            if self.on_change and self.value != value:
+                self.on_change()
             self.value = value
+
+    def increment(self):
+        with self.lock:
+            self.value += 1
 
     def trace_add(self, *_args):
         return ""
@@ -154,6 +161,7 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         self._timer_lock = threading.RLock()
         self._pending_timer_tokens = set()
         self.notices = deque(maxlen=40)
+        self._table_revision = Value(0)
         self.accounts = []
         self.total_asset_results = {}
         self.onchain_page = None
@@ -165,7 +173,8 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         for field in field_schema():
             name = field["name"]
             if not name.startswith("stock_"):
-                setattr(self, name + "_var", Value(field["default"]))
+                changed = self._table_revision.increment if name == "acc_network" else None
+                setattr(self, name + "_var", Value(field["default"], on_change=changed))
         self.stock_vars = {name: Value(value) for name, value in STOCK_FIELDS.items()}
         for name in ("api_key", "api_secret", "withdraw_addr", "acc_api_key", "acc_api_secret",
                      "acc_withdraw_addr", "account_search", "account_search_result", "withdraw_net",
@@ -195,8 +204,9 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         # Loading failure must block control, rather than silently showing an
         # empty list which could overwrite recoverable encrypted accounts.
         self.account_store.load()
+        seen_keys = set()
         for a in self.account_store.accounts:
-            self._append_account_row(a.api_key, a.api_secret, a.address, a.network)
+            self._append_account_row(a.api_key, a.api_secret, a.address, a.network, seen_keys=seen_keys)
         start_ui_bridge(self, root=self)
 
     def apply_settings(self):
@@ -262,20 +272,43 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
         return bool(self._batch_task_active or (self.worker_thread and self.worker_thread.is_alive())
                     or self._pending_cleanup_snapshot())
 
-    def _append_account_row(self, key, secret, addr, net, selected=True):
+    def _append_account_row(self, key, secret, addr, net, selected=True, *, seen_keys=None):
         self.accounts_revision = getattr(self, "accounts_revision", 0) + 1
-        if any(a["api_key"] == key for a in self.accounts):
+        if seen_keys is None:
+            seen_keys = {a["api_key"] for a in self.accounts}
+        if key in seen_keys:
             raise ValueError("账号 API Key 重复")
+        seen_keys.add(key)
         ident = account_id(key)
         meta = self.account_meta.get(ident, {})
+        changed = self._table_revision.increment
         account = dict(api_key=key, api_secret=secret, address=addr, network=net, id=ident,
                        index_var=Value(str(len(self.accounts) + 1)),
-                       selected_var=Value(bool(meta.get("selected", selected))),
-                       bnb_topup_var=Value(bool(meta.get("bnb_topup", True))),
-                       network_var=Value(net), status_var=Value("就绪"),
+                       selected_var=Value(bool(meta.get("selected", selected)), on_change=changed),
+                       bnb_topup_var=Value(bool(meta.get("bnb_topup", True)), on_change=changed),
+                       network_var=Value(net, on_change=changed), status_var=Value("就绪", on_change=changed),
                        stop_event=threading.Event(), batch_active=False, tree_id=ident)
         self.accounts.append(account)
+        changed()
         return account
+
+    def _set_account_batch_active(self, acc, active):
+        previous = acc["batch_active"]
+        super()._set_account_batch_active(acc, active)
+        if previous != acc["batch_active"]:
+            self._table_revision.increment()
+
+    def panel_tables(self, *, compact=False, previous=None):
+        # Read the revision before projecting. A concurrent change must also
+        # invalidate the next poll. Lengths cover clears, including a fresh asset run.
+        with self._result_file_lock:
+            version = f"{self._table_revision.get()}:{len(self.accounts)}:{len(self.total_asset_results)}"
+            tables = {"tables_version": version} if compact else {}
+            if compact and version == previous:
+                return tables
+            tables["assets"] = {str(k): dict(v) for k, v in self.total_asset_results.items()}
+        tables["accounts"] = self.account_records()
+        return tables
 
     def account_records(self):
         return [dict(id=a["id"], index=i, api_key=self._mask_key(a["api_key"]),
@@ -284,11 +317,26 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
                      status=str(a["status_var"].get()), active=bool(a["batch_active"]))
                 for i, a in enumerate(self.accounts, 1)]
 
+    def import_account_text(self, text):
+        additions, skipped, error = self._new_import_accounts(text)
+        if error:
+            raise ValueError(error)
+        if additions:
+            # Existing IDs retain credentials and addresses inside replace_accounts.
+            rows = [dict(id=a["id"], network=self._account_network_value(a),
+                         selected=bool(a["selected_var"].get()), bnb_topup=bool(a["bnb_topup_var"].get()))
+                    for a in self.accounts]
+            rows.extend(dict(api_key=key, api_secret=secret, address=address,
+                             network=network or self.settings["acc_network"])
+                        for key, secret, address, network in additions)
+            self.replace_accounts(rows)
+        return dict(count=len(self.accounts), added=len(additions), skipped=skipped)
+
     def replace_accounts(self, rows):
         if self.busy:
             raise ValueError("任务运行或清理期间不能修改账号凭据")
-        if not isinstance(rows, list) or len(rows) > 2000:
-            raise ValueError("账号列表无效或超过 2000 个")
+        if not isinstance(rows, list):
+            raise ValueError("账号列表无效")
         previous = {a["id"]: a for a in self.accounts}
         normalized = []
         seen = set()
@@ -320,8 +368,9 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
                 self.account_store.save()
                 self.accounts = []
                 self.account_meta = {}
+                seen.clear()
                 for key, secret, addr, net, selected, topup in normalized:
-                    a = self._append_account_row(key, secret, addr, net, selected)
+                    a = self._append_account_row(key, secret, addr, net, selected, seen_keys=seen)
                     a["bnb_topup_var"].set(topup)
                     old = previous.get(a["id"])
                     if old and (old["api_secret"], old["address"], self._account_network_value(old)) == (secret, addr, net):
@@ -458,7 +507,9 @@ class HeadlessExchange(ExchangeAppStocksMixin, ExchangeAppBatchMixin,
     def record_total_asset(self, *args):
         with self._result_file_lock:
             self._rotate_result_file(TOTAL_ASSET_RESULT_FILE)
-            return ExchangeAppAccountsMixin.record_total_asset(self, *args)
+            result = ExchangeAppAccountsMixin.record_total_asset(self, *args)
+            self._table_revision.increment()
+            return result
 
     def close_idle(self):
         if self.busy or self._managed_threads_snapshot():

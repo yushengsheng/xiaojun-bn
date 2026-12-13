@@ -1395,6 +1395,8 @@ class ExchangeAppBase(ExchangeController, tk.Tk):
             pass
         self._join_managed_threads(timeout_total=1.0)
         self._clear_current_binance_client()
+        for acc in self.accounts:
+            self._release_account_traces(acc)
         self.destroy()
 
 

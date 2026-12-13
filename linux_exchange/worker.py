@@ -27,6 +27,36 @@ TASKS = {"run", "query_assets", "query_volume", "collect_bnb", "withdraw",
 READ_METHODS = {"state", "session"}
 
 
+class _CredentialMask:
+    """Match literal credentials left to right, longest first at the same position."""
+
+    def __init__(self, accounts):
+        self._values = {a[k] for a in accounts for k in ("api_key", "api_secret") if a[k]}
+        widths = {}
+        for value in self._values:
+            widths.setdefault(value[0], set()).add(len(value))
+        self._widths = {char: sorted(sizes, reverse=True) for char, sizes in widths.items()}
+
+    def mask(self, text):
+        if not self._values:
+            return text
+        parts = []
+        start = 0
+        for pos, char in enumerate(text):
+            if pos < start:
+                continue
+            for width in self._widths.get(char, ()):
+                end = pos + width
+                if end <= len(text) and text[pos:end] in self._values:
+                    parts.extend((text[start:pos], "***"))
+                    start = end
+                    break
+        if not parts:
+            return text
+        parts.append(text[start:])
+        return "".join(parts)
+
+
 class ServiceInteraction:
     """Keep request errors and confirmations local to this worker instance."""
 
@@ -89,7 +119,7 @@ class Service:
         with self._redaction_lock:
             self._redact_runtime = None
             self._redact_accounts = None
-            self._redact_pattern = None
+            self._credential_mask = None
 
     def redact(self, text):
         from sensitive_data import redact_sensitive_text
@@ -99,13 +129,9 @@ class Service:
             if runtime:
                 version = (id(runtime.accounts), getattr(runtime, "accounts_revision", len(runtime.accounts)))
                 if self._redact_runtime is not runtime or self._redact_accounts != version:
-                    import re
-                    secrets_to_mask = {a[name] for a in runtime.accounts for name in ("api_key", "api_secret") if a[name]}
-                    self._redact_pattern = re.compile("|".join(re.escape(s) for s in sorted(secrets_to_mask, key=len, reverse=True))) if secrets_to_mask else None
+                    self._credential_mask = _CredentialMask(runtime.accounts)
                     self._redact_runtime, self._redact_accounts = runtime, version
-                pattern = self._redact_pattern
-                if pattern is not None:
-                    raw = pattern.sub("***", raw)
+                raw = self._credential_mask.mask(raw)
         return redact_sensitive_text(raw)[:1200]
 
     def add_log(self, text, *, persist=True):
@@ -275,7 +301,7 @@ class Service:
                 raise RemoteError("请求校验失败", 403)
         return key, session
 
-    def state(self, since=0):
+    def state(self, since=0, *, compact=False, tables_version=None):
         r = self.runtime
         settings = dict(r.settings)
         proxy_configured = bool(settings.pop("exchange_proxy", ""))
@@ -284,18 +310,16 @@ class Service:
         with self.log_lock:
             logs = [dict(x) for x in self.logs if x["seq"] > since]
             sequence = self.log_seq
-        with r._result_file_lock:
-            assets = {str(k): dict(v) for k, v in r.total_asset_results.items()}
+        tables = r.panel_tables(compact=compact, previous=tables_version)
         return dict(boot=self.boot, busy=r.busy, status=str(r.status_var.get()),
                     summary=str(r.exchange_batch_summary_var.get()),
-                    accounts=r.account_records(), settings=settings, proxy_configured=proxy_configured,
+                    settings=settings, proxy_configured=proxy_configured,
                     auto_ladder=auto.as_dict(), auto_revision=revision,
                     volume_query=dict(r.trade_volume_query_dates), volume_query_error=r.trade_volume_query_error,
                     progress=dict(r.progress), interrupted=({k: v for k, v in self.interrupted.items()
                         if k in {"active", "action", "command_id", "started", "reason", "interrupted_at", "accounts", "results"}} if self.interrupted else None),
                     can_retry=bool(r._last_batch_retry), seq=sequence, logs=logs,
-                    assets=assets, maintenance=self.maintenance_result,
-                    server_time=time.time())
+                    maintenance=self.maintenance_result, server_time=time.time(), **tables)
 
     def _save_commands(self):
         from stores import _save_authenticated_config
@@ -400,7 +424,10 @@ class Service:
                 from .runtime import field_schema
                 return dict(csrf=session["csrf"], schema=field_schema())
             if method == "state":
-                return self.state(payload.get("since", 0))
+                since = payload.get("since", 0)
+                if payload.get("compact") is True:
+                    return self.state(since, compact=True, tables_version=payload.get("tables_version"))
+                return self.state(since)
             if method == "command":
                 return self._command(payload)
             if method == "emergency_stop":
@@ -432,29 +459,7 @@ class Service:
                 text = payload.get("text", "")
                 if not isinstance(text, str) or len(text) > 1000000:
                     raise ValueError("账号导入内容无效")
-                parsed, error = r._parse_accounts_from_text(text)
-                if error:
-                    raise ValueError(error)
-                rows = r.account_records()
-                seen = {a["api_key"] for a in r.accounts}
-                added = skipped = 0
-                for apikey, secret, address, network in parsed:
-                    if apikey in seen:
-                        skipped += 1
-                        continue
-                    seen.add(apikey)
-                    row = dict(api_key=apikey, api_secret=secret, address=address,
-                               network=network or r.settings["acc_network"])
-                    rows.append(row)
-                    added += 1
-                # Blank keys preserve existing credentials without ever sending
-                # them back to the web process.
-                for row in rows:
-                    if row.get("id"):
-                        row["api_key"] = ""
-                if added:
-                    r.replace_accounts(rows)
-                return dict(count=len(r.accounts), added=added, skipped=skipped)
+                return r.import_account_text(text)
             if method == "selection":
                 rows = payload.get("accounts", [])
                 previous = dict(r.account_meta)

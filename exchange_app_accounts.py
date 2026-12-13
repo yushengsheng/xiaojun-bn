@@ -216,6 +216,8 @@ class ExchangeAppAccountsMixin(object):
                     tree.delete(*tree.get_children())
                 except Exception:
                     pass
+            for acc in self.accounts:
+                self._release_account_traces(acc)
             self.accounts.clear()
             self._account_tree_row_to_account.clear()
             set_context_account = getattr(self, "_set_context_account", None)
@@ -447,34 +449,31 @@ class ExchangeAppAccountsMixin(object):
                 address = tokens[i + 2] if group_size == 3 else ""
                 accounts.append((tokens[i], tokens[i + 1], address, ""))
         return accounts, ""
+    def _new_import_accounts(self, raw_text):
+        parsed, error = self._parse_accounts_from_text(raw_text)
+        if error:
+            return [], 0, error
+        seen = {str(acc.get("api_key") or "").strip() for acc in self.accounts}
+        seen.discard("")
+        additions = []
+        for row in parsed:
+            key = row[0].strip()
+            if key not in seen:
+                seen.add(key)
+                additions.append(row)
+        return additions, len(parsed) - len(additions), ""
+
     def _import_accounts_from_text(self, raw_text, source_name):
-        parsed, err_msg = self._parse_accounts_from_text(raw_text)
+        deduped_accounts, duplicate_count, err_msg = self._new_import_accounts(raw_text)
         if err_msg:
             interaction_for(self, messagebox).showerror("错误", f"{source_name}导入失败：{err_msg}")
             return 0
-
-        existing_api_keys = {
-            str(acc.get("api_key", "") or "").strip()
-            for acc in self.accounts
-            if str(acc.get("api_key", "") or "").strip()
-        }
-        seen_api_keys = set(existing_api_keys)
-        deduped_accounts = []
-        duplicate_count = 0
-        for key, secret, addr, network in parsed:
-            api_key = str(key or "").strip()
-            if api_key in seen_api_keys:
-                duplicate_count += 1
-                continue
-            seen_api_keys.add(api_key)
-            deduped_accounts.append((key, secret, addr, network))
 
         net = self.acc_network_var.get().strip() or WITHDRAW_NETWORK_DEFAULT
         with self._batch_account_selection_refresh():
             for key, secret, addr, network in deduped_accounts:
                 self._append_account_row(key, secret, addr, network or net)
 
-        self._reindex_accounts()
         self._focus_account_list_for_paste()
         logger.info("从%s导入账号数量：%d，重复 API 数量：%d", source_name, len(deduped_accounts), duplicate_count)
         if deduped_accounts:
@@ -657,7 +656,6 @@ class ExchangeAppAccountsMixin(object):
                     )
                     loaded_any = True
             if loaded_any:
-                self._reindex_accounts()
                 self._focus_account_list_for_paste()
                 logger.info("已加载交易所账号列表：%s（共 %d 个）", store.file_path, len(store.accounts))
         except Exception as exc:
@@ -795,9 +793,16 @@ class ExchangeAppAccountsMixin(object):
             "network": net,
             "tree_id": "",
         }
-        selected_var.trace_add("write", lambda *_args, a=acc: (self._update_toggle_select_button_text(), self._refresh_account_tree_row(a)))
-        bnb_topup_var.trace_add("write", lambda *_args, a=acc: self._refresh_account_tree_row(a))
-        network_var.trace_add("write", lambda *_args, a=acc: self._sync_account_network_var(a))
+        # Tcl owns these callbacks and would otherwise keep removed accounts alive.
+        def selection_changed(*_args):
+            self._update_toggle_select_button_text()
+            self._refresh_account_tree_row(acc)
+
+        acc["_row_traces"] = (
+            (selected_var, selected_var.trace_add("write", selection_changed)),
+            (bnb_topup_var, bnb_topup_var.trace_add("write", lambda *_: self._refresh_account_tree_row(acc))),
+            (network_var, network_var.trace_add("write", lambda *_: self._sync_account_network_var(acc))),
+        )
         self.accounts.append(acc)
         self._insert_account_tree_row(acc)
         self._update_toggle_select_button_text()
@@ -805,6 +810,15 @@ class ExchangeAppAccountsMixin(object):
         if not self._loading_accounts:
             self._schedule_accounts_save()
         return acc
+
+    @staticmethod
+    def _release_account_traces(acc):
+        for variable, token in acc.pop("_row_traces", ()):
+            try:
+                variable.trace_remove("write", token)
+            except tk.TclError:
+                logger.warning("移除账号变量监听失败", exc_info=True)
+
     def add_account_to_list(self):
         key = self.acc_api_key_var.get().strip()
         secret = self.acc_api_secret_var.get().strip()
@@ -816,8 +830,6 @@ class ExchangeAppAccountsMixin(object):
             return
 
         self._append_account_row(key, secret, addr, net)
-        self._reindex_accounts()
-        self._update_toggle_select_button_text()
 
         self.acc_api_key_var.set("")
         self.acc_api_secret_var.set("")
@@ -845,19 +857,20 @@ class ExchangeAppAccountsMixin(object):
         confirm_title: str = "确认删除",
         confirm_text: str = "",
     ) -> int:
-        targets = [acc for acc in accounts_to_delete if acc in self.accounts]
-        if not targets:
+        target_ids = {id(acc) for acc in accounts_to_delete}
+        target_ids.intersection_update(map(id, self.accounts))
+        if not target_ids:
             return 0
         if require_confirm:
-            text = str(confirm_text or "").strip() or f"确认删除 {len(targets)} 个账号吗？"
+            text = str(confirm_text or "").strip() or f"确认删除 {len(target_ids)} 个账号吗？"
             if not interaction_for(self, messagebox).askyesno(confirm_title, text):
                 return 0
         current_context = getattr(self, "_context_account", None)
-        target_ids = {id(acc) for acc in targets}
         keep: list[dict] = []
         removed_count = 0
         for acc in self.accounts:
             if id(acc) in target_ids:
+                self._release_account_traces(acc)
                 tree_id = str(acc.get("tree_id") or "").strip()
                 if tree_id:
                     self._account_tree_row_to_account.pop(tree_id, None)
@@ -869,7 +882,7 @@ class ExchangeAppAccountsMixin(object):
             else:
                 keep.append(acc)
         self.accounts = keep
-        if current_context is not None and current_context not in keep:
+        if current_context is not None and not any(current_context is acc for acc in keep):
             self._set_context_account(None)
         self._reindex_accounts()
         self._update_toggle_select_button_text()

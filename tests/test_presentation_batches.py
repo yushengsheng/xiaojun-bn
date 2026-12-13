@@ -2,14 +2,17 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import gc
 from types import SimpleNamespace
 import threading
 import tkinter as tk
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 import exchange_app_accounts as accounts_module
 from exchange_app_accounts import ExchangeAppAccountsMixin
+from page_onchain import OnchainTransferPage
 from page_onchain_base import OnchainTransferPageBase
 import shared_utils as ui
 
@@ -41,6 +44,43 @@ class AccountView(ExchangeAppAccountsMixin):
 
 
 class AccountBatchTests(unittest.TestCase):
+    def test_append_does_not_repaint_existing_rows_and_delete_releases_own_traces(self):
+        owner = AccountView()
+        with owner.variables():
+            removed = owner.append(0)
+            owner.account_tree.item.reset_mock()
+            owner._import_accounts_from_text('fixture-1|value\nfixture-2|value', '测试')
+            owner._import_accounts_from_text('fixture-2|duplicate', '测试')
+        owner.account_tree.item.assert_not_called()
+        reference = weakref.ref(removed["selected_var"])
+        extra = removed["network_var"].trace_add("write", lambda *_: None)
+        owner._exchange_interaction.askyesno = Mock(return_value=False)
+        self.assertEqual(owner._delete_accounts([removed]), 0)
+        self.assertEqual(len(reference().trace_info()), 1)
+        self.assertEqual(owner._delete_accounts([removed, removed], require_confirm=False), 1)
+        self.assertEqual(removed["network_var"].trace_info(), [(("write",), extra)])
+        self.assertFalse(removed["bnb_topup_var"].trace_info())
+        self.assertFalse(reference().trace_info())
+        self.assertEqual([a["index_var"].get() for a in owner.accounts], ["1", "2"])
+        self.assertEqual(owner._delete_accounts([removed], require_confirm=False), 0)
+        del removed
+        gc.collect()
+        self.assertIsNone(reference())
+        owner.account_tree.item.reset_mock()
+        owner.accounts[0]["selected_var"].set(False)
+        owner.account_tree.item.assert_called_once()
+
+    def test_clear_accounts_releases_all_row_callbacks(self):
+        owner = AccountView()
+        owner._cancel_after_token = owner.clipboard_clear = Mock()
+        owner.total_asset_results = {}
+        with owner.variables():
+            references = [weakref.ref(owner.append(i)["network_var"]) for i in range(32)]
+        owner._clear_exchange_account_ui_state()
+        gc.collect()
+        self.assertTrue(all(ref() is None for ref in references))
+        self.assertFalse(owner._account_tree_row_to_account)
+
     def test_import_preserves_order_deduplication_networks_and_selection(self):
         owner = AccountView()
         with owner.variables():
@@ -135,6 +175,81 @@ class AccountBatchTests(unittest.TestCase):
                 owner.append(1)
             owner.btn_toggle_select_accounts.config.assert_not_called()
         owner.btn_toggle_select_accounts.config.assert_called_once_with(text='取消全选')
+
+
+class OnchainTableTests(unittest.TestCase):
+    def page(self, mode):
+        page = OnchainTransferPage.__new__(OnchainTransferPage)
+        interpreter = tk.Tcl()
+        page.tree = Mock()
+        page.tree.get_children.return_value = ()
+        page._apply_import_target_view = page.log = Mock()
+        page.mode_var = tk.StringVar(interpreter, mode)
+        page.source_credential_var = tk.StringVar(interpreter, "fixture-source")
+        page.target_address_var = tk.StringVar(interpreter, "target-a")
+        page.client = SimpleNamespace(validate_evm_address=Mock(side_effect=lambda raw, _: raw.upper()))
+        page.store = SimpleNamespace(
+            multi_to_multi_pairs=[SimpleNamespace(source="fixture-source", target="target-a")],
+            one_to_many_addresses=["target-a", "target-b"],
+            many_to_one_sources=["fixture-source", "fixture-other"],
+        )
+        page.m2m_import_drafts = [dict(target="draft-target")]
+        page.checked_row_keys = set()
+        for name in ("source_balance_cache", "target_balance_cache", "row_status", "row_status_context",
+                     "row_status_text_map", "query_row_status", "query_row_status_context",
+                     "row_recovery_status", "row_recovery_context", "row_recovery_text_map"):
+            setattr(page, name, {})
+        return page
+
+    def test_refresh_and_row_edits_share_columns_and_selection_preserves_drafts(self):
+        for mode in (OnchainTransferPage.MODE_M2M, OnchainTransferPage.MODE_1M, OnchainTransferPage.MODE_M1):
+            with self.subTest(mode=mode):
+                page = self.page(mode)
+                keys = page._active_row_keys()
+                page.row_status[keys[0]] = "success"
+                page.query_row_status[keys[0]] = "failed"
+                page.row_recovery_status[keys[0]] = "submitted"
+                page._refresh_tree()
+                first = page.tree.insert.call_args_list[0].kwargs
+                self.assertEqual(first["values"][3:6], ("target-a", "❌", "确认中"))
+                self.assertNotIn("fixture-source", first["values"])
+                page._update_row_view(keys[0])
+                page.tree.item.assert_called_once_with(first["iid"], values=first["values"], tags=("st_failed",))
+                page.tree.reset_mock()
+                for checked in (True, False):
+                    page.toggle_check_all()
+                    self.assertEqual(page.checked_row_keys, set(keys) if checked else set())
+                    self.assertEqual(page.checked_m2m_draft_rows, {0} if checked and mode == page.MODE_M2M else set())
+                    self.assertEqual(page.tree.set.call_count, 2)
+                    self.assertTrue(all(c.args[1:] == ("checked", "✓" if checked else "")
+                                        for c in page.tree.set.call_args_list))
+                    page.tree.delete.assert_not_called()
+                    page.tree.insert.assert_not_called()
+                    page.tree.reset_mock()
+
+    def test_status_context_is_local_to_one_render(self):
+        for mode in (OnchainTransferPage.MODE_M1, OnchainTransferPage.MODE_1M):
+            with self.subTest(mode=mode):
+                page = self.page(mode)
+                keys = page._active_row_keys()
+                context = "TARGET-A" if mode == page.MODE_M1 else "fixture-source"
+                page.query_row_status = dict.fromkeys(keys, "failed")
+                page.row_status_text_map = dict.fromkeys(keys, "custom")
+                page.row_recovery_text_map = dict.fromkeys(keys, "recovery")
+                for mapping in (page.query_row_status_context, page.row_status_context, page.row_recovery_context):
+                    mapping.update(dict.fromkeys(keys, context))
+                page._refresh_tree()
+                self.assertEqual(page.tree.insert.call_args.kwargs["values"][4:6], ("custom", "recovery"))
+                if mode == page.MODE_M1:
+                    page.client.validate_evm_address.assert_called_once()
+                    page.target_address_var.set("target-b")
+                else:
+                    page.source_credential_var.set("fixture-other")
+                page._update_rows_view(keys)
+                self.assertEqual(page.tree.item.call_count, len(keys))
+                for row in page.tree.item.call_args_list:
+                    self.assertEqual(row.kwargs["values"][4:6], ("-", "-"))
+                    self.assertEqual(row.kwargs["tags"], ())
 
 
 class TextView:
